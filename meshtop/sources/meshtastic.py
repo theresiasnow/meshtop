@@ -52,6 +52,7 @@ class TextMessage:
     channel: str = ""
     timestamp: datetime = field(default_factory=lambda: datetime.now(UTC))
     source_type: str = "mesh"  # "mesh" | "mqtt" | "aprs" | "js8call"
+    msg_id: str = ""  # stable transport-level message id when the protocol has one
 
 
 @dataclass
@@ -260,7 +261,12 @@ class MeshtasticSource:
         to_id = f"!{packet.to:08x}" if packet.to != 0xFFFFFFFF else "broadcast"
         text = payload.decode("utf-8", errors="replace")
         msg = TextMessage(
-            from_id=from_id, to_id=to_id, text=text, channel=channel, source_type="mqtt"
+            from_id=from_id,
+            to_id=to_id,
+            text=text,
+            channel=channel,
+            source_type="mqtt",
+            msg_id=str(packet.id) if packet.id else "",
         )
         logger.info(f"Text [{from_id} -> {to_id}] ch={channel!r} ({len(text)} chars)")
         self._on_text(msg)

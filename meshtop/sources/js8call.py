@@ -95,13 +95,13 @@ class Js8CallSource:
         with self._lock:
             sock = self._sock
         if sock is None:
-            logger.debug("Js8CallSource: not connected, dropping outbound message")
-            return
+            raise ConnectionError("JS8Call not connected")
         try:
             data = json.dumps(msg) + "\n"
             sock.sendall(data.encode())
-        except Exception as e:
+        except OSError as e:
             logger.warning(f"Js8CallSource send error: {e}")
+            raise ConnectionError(f"JS8Call send failed: {e}") from e
 
     def _loop(self) -> None:
         while self._running:
@@ -157,7 +157,10 @@ class Js8CallSource:
     def _poll_inbox(self, stop: threading.Event) -> None:
         interval = self._cfg.poll_interval
         while not stop.wait(interval):
-            self._send_api({"type": "INBOX.GET_MESSAGES", "params": {}})
+            try:
+                self._send_api({"type": "INBOX.GET_MESSAGES", "params": {}})
+            except ConnectionError:
+                logger.debug("Js8CallSource: inbox poll skipped, not connected")
 
     def _handle_event(self, line: str) -> None:
         if not line:
@@ -172,20 +175,21 @@ class Js8CallSource:
         params = event.get("params", {})
 
         if etype in ("RX.DIRECTED", "RX.ACTIVITY"):
-            self._handle_rx(params)
+            self._handle_rx(params, directed=etype == "RX.DIRECTED")
         elif etype == "INBOX.MESSAGES":
             messages = params.get("MESSAGES") or []
             for m in messages:
                 self._handle_inbox_msg(m)
 
-    def _handle_rx(self, params: dict) -> None:
+    def _handle_rx(self, params: dict, directed: bool = True) -> None:
         from_call = params.get("FROM", "") or params.get("CALLSIGN", "")
-        to_call = params.get("TO", "") or self._cfg.callsign
+        # RX.ACTIVITY is overheard band traffic: without an explicit TO it is not for us
+        to_call = params.get("TO", "") or (self._cfg.callsign if directed else "")
         text = params.get("TEXT", "") or params.get("VALUE", "")
         if not from_call or not text:
             return
         ts = datetime.now(UTC)
-        self._dispatch_message(from_call, to_call, text, ts)
+        self._dispatch_message(from_call, to_call, text, ts, params.get("ID", "") or "")
 
     def _handle_inbox_msg(self, m: dict) -> None:
         msg_id = m.get("ID", "") or m.get("UTC", "")
@@ -206,9 +210,11 @@ class Js8CallSource:
             ts = datetime.fromisoformat(m.get("UTC", ""))
         except Exception:
             ts = datetime.now(UTC)
-        self._dispatch_message(from_call, to_call, text, ts)
+        self._dispatch_message(from_call, to_call, text, ts, msg_id)
 
-    def _dispatch_message(self, from_call: str, to_call: str, text: str, ts: datetime) -> None:
+    def _dispatch_message(
+        self, from_call: str, to_call: str, text: str, ts: datetime, msg_id: str = ""
+    ) -> None:
         # Fire NodeInfo for the sender
         if self._on_nodeinfo:
             node = NodeInfo(
@@ -244,6 +250,7 @@ class Js8CallSource:
                 channel="JS8",
                 timestamp=ts,
                 source_type="js8call",
+                msg_id=str(msg_id),
             )
             logger.info(f"JS8 message from {from_call} ({len(text)} chars)")
             self._on_text(msg)

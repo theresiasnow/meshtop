@@ -72,8 +72,13 @@ port          = 4532                # rigctld default port (hamlib)
 poll_interval = 5                   # status poll in seconds
 
 # ── Message bridge ────────────────────────────────────────────────────────────
+# Forwarding is OFF unless routes are listed. Each route relays *direct* messages
+# (never broadcasts / group traffic / mail for other stations) from one sender to one
+# fixed destination. transports: "mesh" (!xxxxxxxx node id), "aprs", "js8call" (callsigns).
 [bridge]
-mesh_to_aprs     = false  # forward Meshtastic text messages → APRS-RF
-mesh_to_js8call  = false  # forward Meshtastic text messages → JS8Call
-aprs_to_mesh     = false  # forward APRS-RF messages → Meshtastic
-js8call_to_mesh  = false  # forward JS8Call messages → Meshtastic
+max_attempts = 3                    # send attempts per forwarded message
+# [[bridge.routes]]
+# source  = "mesh"
+# from_id = "!a1b2c3d4"             # sender on the source transport
+# target  = "aprs"
+# to_id   = "N0CALL-9"              # destination on the target transport

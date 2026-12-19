@@ -268,7 +268,24 @@ def main(
         if js8call_src:
             _bridge_senders["js8call"] = js8call_src
 
-        bridge = MessageBridge(cfg.bridge, _bridge_senders)
+        def _station_calls(callsign: str, ssid: int = 0) -> set[str]:
+            return {f"{callsign}-{ssid}" if ssid else callsign}
+
+        local_ids: dict[str, set[str]] = {
+            "mesh": set(),
+            "aprs": _station_calls(cfg.tnc.callsign, cfg.tnc.ssid),
+            "js8call": _station_calls(cfg.js8call.callsign),
+        }
+
+        def _log_delivery(d) -> None:
+            logger.info(
+                f"bridge #{d.id} {d.route.source}→{d.route.target} "
+                f"[{d.state}] attempts={d.attempts} {d.error}".rstrip()
+            )
+
+        bridge = MessageBridge(
+            cfg.bridge, _bridge_senders, local_ids=lambda: local_ids, on_delivery=_log_delivery
+        )
 
         def on_text(m: TextMessage) -> None:
             tui_app.on_text(m)
@@ -285,6 +302,7 @@ def main(
         def _set_local_node_id(nid: str) -> None:
             fix_gate.local_node_id = nid
             tui_app._local_node_id = nid
+            local_ids["mesh"] = {nid}
 
         def _drain(src) -> None:
             """Fire nodeinfo/position/telemetry from the interface node DB.

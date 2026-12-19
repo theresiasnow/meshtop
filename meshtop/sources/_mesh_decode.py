@@ -229,4 +229,5 @@ def _txt(decoded: dict, packet: dict, from_id: str, cb: Callable) -> None:
     to_id = "broadcast" if to_int == 0xFFFFFFFF else _nid(to_int)
     text = decoded.get("text", "")
     channel = str(packet.get("channel", 0))
-    cb(TextMessage(from_id=from_id, to_id=to_id, text=text, channel=channel))
+    msg_id = str(packet["id"]) if packet.get("id") else ""
+    cb(TextMessage(from_id=from_id, to_id=to_id, text=text, channel=channel, msg_id=msg_id))

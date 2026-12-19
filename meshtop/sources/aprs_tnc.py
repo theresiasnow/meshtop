@@ -173,12 +173,12 @@ class AprsTncSource:
         with self._lock:
             sock = self._sock
         if sock is None:
-            logger.debug("AprsTncSource: not connected, dropping outbound frame")
-            return
+            raise ConnectionError("TNC not connected")
         try:
             sock.sendall(_kiss_wrap(ax25_frame))
-        except Exception as e:
+        except OSError as e:
             logger.warning(f"AprsTncSource send error: {e}")
+            raise ConnectionError(f"TNC send failed: {e}") from e
 
     def _loop(self) -> None:
         while self._running:
@@ -296,6 +296,7 @@ class AprsTncSource:
                 channel="APRS",
                 timestamp=ts,
                 source_type="aprs",
+                msg_id=str(p.get("msgNo", "") or ""),
             )
             logger.info(f"APRS message from {from_call} to {addressee} ({len(msg_text)} chars)")
             self._on_text(msg)
