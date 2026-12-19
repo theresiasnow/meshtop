@@ -177,7 +177,7 @@ class MeshtasticSource:
         pn = data.portnum
         try:
             if pn == portnums_pb2.POSITION_APP:
-                self._handle_position(data.payload)
+                self._handle_position(data.payload, packet)
             elif pn == portnums_pb2.TELEMETRY_APP:
                 self._handle_telemetry(data.payload)
             elif pn == portnums_pb2.NODEINFO_APP:
@@ -187,7 +187,7 @@ class MeshtasticSource:
         except Exception as e:
             logger.debug(f"Failed to decode portnum={pn}: {e}")
 
-    def _handle_position(self, payload: bytes) -> None:
+    def _handle_position(self, payload: bytes, packet: MeshPacket) -> None:
         if not self._on_position:
             return
         p = MeshPosition()
@@ -202,7 +202,15 @@ class MeshtasticSource:
             course=float(p.ground_track) if p.ground_track else 0.0,
             fix=True,
             sats=p.sats_in_view,
-            timestamp=datetime.now(UTC),
+            timestamp=(
+                datetime.fromtimestamp(p.time, UTC)
+                if p.time
+                else datetime.fromtimestamp(packet.rx_time, UTC)
+                if packet.rx_time
+                else datetime.now(UTC)
+            ),
+            node_id=f"!{getattr(packet, 'from'):08x}",
+            source="mqtt",
         )
         logger.info(f"Position: lat={pos.lat:.5f} lon={pos.lon:.5f} alt={pos.alt}m sats={pos.sats}")
         self._on_position(pos)

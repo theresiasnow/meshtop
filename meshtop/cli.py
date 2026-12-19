@@ -10,11 +10,13 @@ from rich.console import Console
 
 from meshtop.bridge import MessageBridge
 from meshtop.config import load_config
+from meshtop.local_fix import LocalFixGate
 from meshtop.position import Position
 from meshtop.sinks.aprs import AprsSink
 from meshtop.sinks.gpsd import GpsdSink
 from meshtop.sinks.nmea_server import NmeaServer
 from meshtop.sinks.rigtop import RigtopSink
+from meshtop.sources._mesh_decode import get_local_node_id
 from meshtop.sources.meshtastic import DeviceMetrics, MeshtasticSource, NodeInfo, TextMessage
 
 app = typer.Typer(help="GPS bridge -- Meshtastic device to pi-star / APRS / gpsd / rigtop")
@@ -182,7 +184,16 @@ def main(
 
         rigctld_mon = RigctldMonitor(cfg.radio)
 
-    def _dispatch_position(pos: Position) -> None:
+    fix_gate = LocalFixGate()
+
+    def _dispatch_position(pos: Position) -> bool:
+        """Feed GPS outputs/beacons; only a trusted fresh local fix qualifies."""
+        if not fix_gate.accept(pos):
+            logger.debug(
+                f"position from {pos.node_id or '?'} ({pos.source or '?'}) not a usable "
+                f"local fix — not forwarded to GPS outputs"
+            )
+            return False
         if aprs_sink:
             aprs_sink.send(pos)
         if nmea_server:
@@ -193,6 +204,7 @@ def main(
             rigtop_sink.send(pos)
         if tnc_src:
             tnc_src.update_position(pos)
+        return True
 
     if tui:
         from meshtop.tui import MeshtopApp
@@ -212,8 +224,9 @@ def main(
             aprs_sink.on_beacon = tui_app.on_beacon_sent
 
         def on_position(pos: Position) -> None:
-            _dispatch_position(pos)
-            tui_app.on_position(pos)
+            # Remote observations must not become the "local position" shown/sent by the TUI
+            if _dispatch_position(pos):
+                tui_app.on_position(pos)
 
         def on_telemetry(m: DeviceMetrics) -> None:
             tui_app.on_telemetry(m)
@@ -249,6 +262,10 @@ def main(
 
         src_ref: list = [None]
 
+        def _set_local_node_id(nid: str) -> None:
+            fix_gate.local_node_id = nid
+            tui_app._local_node_id = nid
+
         def _drain(src) -> None:
             """Fire nodeinfo/position/telemetry from the interface node DB.
             Must run from a background thread while the TUI event loop is live.
@@ -262,7 +279,7 @@ def main(
                     on_nodeinfo=on_nodeinfo,
                     on_telemetry=on_telemetry,
                     source_tag=cfg.source.type,
-                    on_my_node_id=lambda nid: setattr(tui_app, "_local_node_id", nid),
+                    on_my_node_id=_set_local_node_id,
                 )
 
         def on_connect(source_type: str, device: str) -> str | None:
@@ -447,10 +464,11 @@ def main(
         console.print(f"[bold green]meshtop[/] starting — source=[cyan]{cfg.source.type}[/]")
 
         def on_position(pos: Position) -> None:  # type: ignore[misc]
-            console.print(
-                f"[green]POS[/]  lat={pos.lat:.5f} lon={pos.lon:.5f} alt={pos.alt}m sats={pos.sats}"
-            )
-            _dispatch_position(pos)
+            if _dispatch_position(pos):
+                console.print(
+                    f"[green]POS[/]  lat={pos.lat:.5f} lon={pos.lon:.5f} "
+                    f"alt={pos.alt}m sats={pos.sats}"
+                )
 
         def on_telemetry(m: DeviceMetrics) -> None:  # type: ignore[misc]
             console.print(
@@ -473,6 +491,7 @@ def main(
         except Exception as exc:
             console.print(f"[bold red]Connection failed:[/] {_friendly_error(exc)}")
             raise typer.Exit(1) from exc
+        fix_gate.local_node_id = get_local_node_id(getattr(src, "_iface", None))
 
         def shutdown(sig, frame):
             console.print("\n[bold]Shutting down...[/]")

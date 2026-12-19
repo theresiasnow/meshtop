@@ -12,6 +12,7 @@ import aprslib
 from loguru import logger
 
 from meshtop.config import TncSourceConfig
+from meshtop.local_fix import is_fresh
 from meshtop.position import Position
 from meshtop.sources.meshtastic import NodeInfo, TextMessage
 
@@ -279,6 +280,8 @@ class AprsTncSource:
                     course=float(p.get("course", 0) or 0),
                     fix=True,
                     timestamp=ts,
+                    node_id=from_call,
+                    source="aprs",
                 )
                 logger.debug(f"APRS position from {from_call}: {pos.lat:.5f},{pos.lon:.5f}")
                 self._on_position(pos)
@@ -301,7 +304,7 @@ class AprsTncSource:
         interval = self._cfg.beacon_interval
         time.sleep(interval)  # initial delay
         while self._running:
-            if self._last_pos and self._connected:
+            if self._last_pos and self._connected and is_fresh(self._last_pos):
                 try:
                     self.send_position(self._last_pos)
                 except Exception as e:
