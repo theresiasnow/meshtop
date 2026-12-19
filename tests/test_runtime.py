@@ -1000,53 +1000,122 @@ def test_tui_listener_forwards_every_event():
 
 # ── #33: saving the config must not persist the live connection target ────────
 
+_FILE_TARGET = '[source.lora]\ndevice_host = "192.168.1.100"\n'  # appended to the test TOML
 
-def test_persistable_keeps_edits_but_restores_the_files_connection_target():
-    from meshtop.config import ChannelConfig, Config
+
+def test_connection_target_covers_every_field_the_runtime_or_tui_assigns():
+    from meshtop.config import Config, ConnectionTarget
 
     cfg = Config()
-    file_target = cli._connection_target(cfg)  # what the file said: none / COM3 / "" / ""
-    cfg.source.type = "ble"  # a flag or `ble on` set these at run time
+    cfg.source.type = "tcp"
+    cfg.source.port = "COM7"
+    cfg.source.ble.device = "AA:BB"
+    cfg.source.tcp.host = "10.0.0.5"
+    cfg.source.lora.device_host = "10.0.0.9"
+    assert ConnectionTarget.from_config(cfg).model_dump() == {
+        "type": "tcp",
+        "port": "COM7",
+        "ble_device": "AA:BB",
+        "tcp_host": "10.0.0.5",
+        "device_host": "10.0.0.9",
+    }
+
+
+def test_persistable_keeps_edits_but_restores_the_files_connection_target():
+    from meshtop.config import ChannelConfig, Config, ConnectionTarget
+
+    cfg = Config()
+    file_target = ConnectionTarget.from_config(cfg)  # none / COM3 / "" / "" / ""
+    cfg.source.type = "ble"  # a flag, `ble on` or `tcp <host>` set these at run time
     cfg.source.port = "COM9"
     cfg.source.ble.device = "AA:BB"
     cfg.source.tcp.host = "10.0.0.5"
+    cfg.source.lora.device_host = "10.0.0.9"
     cfg.source.lora.channels["Friends"] = ChannelConfig(enabled=True)  # a real edit
 
     out = cli._persistable(cfg, file_target)
 
-    assert cli._connection_target(out) == file_target
-    assert "Friends" in out.source.lora.channels  # edits are kept
+    src = out.source  # literal expectations, not the helper compared with itself
+    assert (src.type, src.port, src.ble.device, src.tcp.host) == ("none", "COM3", "", "")
+    assert src.lora.device_host == ""
+    assert "Friends" in src.lora.channels  # edits are kept
     assert out is not cfg and cfg.source.type == "ble"  # the live config is untouched
 
 
-def test_tui_save_channels_never_writes_the_live_connection_target(tui_cwd, monkeypatch):
+def _saving_script(patched, config, seen):
+    """Drive the TUI hooks the way a session would, saving after each change."""
     from meshtop.config import ChannelConfig, load_config
 
+    def script(app) -> None:
+        rt = patched.made[0]
+        _wait_for(lambda: rt.state is ConnectionState.CONNECTED, "startup connect")
+
+        def save(label: str) -> None:
+            app._save_channels()
+            seen[label] = load_config(config).source
+
+        assert app._on_connect("ble", "AA:BB") is None  # `ble on`
+        rt.cfg.source.lora.channels["Friends"] = ChannelConfig(enabled=True)
+        save("ble_on")
+        assert app._on_connect("tcp", "10.0.0.5") is None  # `tcp <host>` as the primary source
+        assert rt.cfg.source.tcp.host == "10.0.0.5"
+        save("tcp_on")
+        assert app._on_connect("serial", "COM9") is None  # `serial on`
+        assert rt.cfg.source.port == "COM9"
+        rt.cfg.source.lora.device_host = "10.0.0.9"  # `tcp <host>` send host
+        save("send_host")
+        rt.cfg.source.lora.device_host = ""  # `tcp off`
+        app._on_disconnect()  # `ble off` / `serial off`: the live type becomes "none"
+        save("off")
+        seen["live_type"] = rt.cfg.source.type
+
+    return script
+
+
+def test_tui_save_channels_never_writes_the_live_connection_target(tui_cwd, monkeypatch):
     factory = Factory()
     patched = _patch_runtime(monkeypatch, factory)
-    config = _toml(tui_cwd, "serial")  # the file says: serial
+    config = _toml(tui_cwd, "serial", extra=_FILE_TARGET)  # the file says: serial, COM3, host
+    seen: dict = {}
+    _install_fake_tui(monkeypatch, _saving_script(patched, config, seen))
+
+    # --source tcp / --port COM7 are run-time overrides too: neither may be written
+    result = CliRunner().invoke(
+        cli.app, ["--config", str(config), "--source", "tcp", "--port", "COM7"]
+    )
+    assert result.exception is None and result.exit_code == 0, result.output
+
+    assert seen["live_type"] == "none"  # the runtime really did change it
+    for key in ("ble_on", "tcp_on", "send_host", "off"):
+        src = seen[key]
+        assert src.type == "serial", key  # the file's value, not tcp / ble / none
+        assert src.port == "COM3", key  # not COM7 (flag) or COM9 (`serial on`)
+        assert src.ble.device == "" and src.tcp.host == "", key
+        assert src.lora.device_host == "192.168.1.100", key  # neither 10.0.0.9 nor erased
+        assert "Friends" in src.lora.channels, key  # the channel edit was saved
+
+
+def test_first_save_without_a_config_file_writes_the_defaults_target(tui_cwd, monkeypatch):
+    from meshtop.config import ChannelConfig, load_config
+
+    patched = _patch_runtime(monkeypatch, Factory())
+    config = tui_cwd / "absent.toml"
+    assert not config.exists()
     seen: dict = {}
 
     def script(app) -> None:
         rt = patched.made[0]
         _wait_for(lambda: rt.state is ConnectionState.CONNECTED, "startup connect")
-        assert app._on_connect("ble", "AA:BB") is None  # `ble on`
         rt.cfg.source.lora.channels["Friends"] = ChannelConfig(enabled=True)
         app._save_channels()
-        seen["after_ble_on"] = load_config(config).source
-        app._on_disconnect()  # `ble off` sets the live type to "none"
-        app._save_channels()
-        seen["after_ble_off"] = load_config(config).source
-        seen["live_type"] = rt.cfg.source.type
+        seen["src"] = load_config(config).source
 
     _install_fake_tui(monkeypatch, script)
-    # --source tcp is a run-time override too: it must not be written either
-    result = CliRunner().invoke(cli.app, ["--config", str(config), "--source", "tcp"])
+    result = CliRunner().invoke(
+        cli.app, ["--config", str(config), "--source", "serial", "--port", "COM5"]
+    )
     assert result.exception is None and result.exit_code == 0, result.output
 
-    assert seen["live_type"] == "none"  # the runtime really did change it
-    for key in ("after_ble_on", "after_ble_off"):
-        src = seen[key]
-        assert src.type == "serial", key  # the file's value, not tcp / ble / none
-        assert src.ble.device == "" and src.tcp.host == ""
-        assert "Friends" in src.lora.channels, key  # the channel edit was saved
+    src = seen["src"]
+    assert (src.type, src.port) == ("none", "COM3")  # the defaults, not serial / COM5
+    assert "Friends" in src.lora.channels

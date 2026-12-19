@@ -4,7 +4,7 @@ import tomllib
 from pathlib import Path
 from typing import Literal
 
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 # Meshtastic uses a 1-byte shorthand PSK "AQ==" (0x01) for the primary channel.
 # The firmware expands this to the well-known 128-bit default key below.
@@ -94,8 +94,11 @@ class TcpSourceConfig(BaseModel):
     port: int = 4403  # default Meshtastic TCP port
 
 
+SourceType = Literal["serial", "lora", "ble", "tcp", "none"]
+
+
 class SourceConfig(BaseModel):
-    type: Literal["serial", "lora", "ble", "tcp", "none"] = "none"
+    type: SourceType = "none"
     port: str = "COM3"
     baud: int = 9600
     lora: LoraSourceConfig = LoraSourceConfig()
@@ -231,6 +234,40 @@ class Config(BaseModel):
     js8call: Js8CallSourceConfig = Js8CallSourceConfig()
     radio: RigctldConfig = RigctldConfig()
     bridge: BridgeConfig = BridgeConfig()
+
+
+class ConnectionTarget(BaseModel):
+    """The config fields that say *what to connect to*.
+
+    The CLI flags and the TUI (``ble on``, ``serial on``, ``tcp <host>``, ``... off``) change
+    these at run time, so they must not be written back to the config file: save the file's own
+    values with :meth:`apply_to`. Every field the runtime or the TUI assigns belongs here.
+    """
+
+    model_config = ConfigDict(frozen=True)
+
+    type: SourceType
+    port: str
+    ble_device: str
+    tcp_host: str
+    device_host: str  # source.lora.device_host: the TCP node used for sending
+
+    @classmethod
+    def from_config(cls, cfg: Config) -> ConnectionTarget:
+        return cls(
+            type=cfg.source.type,
+            port=cfg.source.port,
+            ble_device=cfg.source.ble.device,
+            tcp_host=cfg.source.tcp.host,
+            device_host=cfg.source.lora.device_host,
+        )
+
+    def apply_to(self, cfg: Config) -> None:
+        cfg.source.type = self.type
+        cfg.source.port = self.port
+        cfg.source.ble.device = self.ble_device
+        cfg.source.tcp.host = self.tcp_host
+        cfg.source.lora.device_host = self.device_host
 
 
 def load_config(path: Path) -> Config:

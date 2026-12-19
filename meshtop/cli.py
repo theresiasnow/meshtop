@@ -7,7 +7,7 @@ import typer
 from loguru import logger
 from rich.console import Console
 
-from meshtop.config import load_config, save_config
+from meshtop.config import Config, ConnectionTarget, load_config, save_config
 from meshtop.runtime import ConnectionState, Listener, Runtime
 
 app = typer.Typer(help="GPS bridge -- Meshtastic device to pi-star / APRS / gpsd / rigtop")
@@ -109,25 +109,11 @@ _OPT_NOTUI = typer.Option(False, "--no-tui", help="Plain console output (no TUI)
 _OPT_DEBUG = typer.Option(False, "--debug", help="Enable debug logging")
 
 
-def _connection_target(cfg) -> dict:
-    """The fields that say *what to connect to*: set by CLI flags and the TUI at run time, so
-    they must not leak into the saved config file."""
-    return {
-        "type": cfg.source.type,
-        "port": cfg.source.port,
-        "ble": cfg.source.ble.device,
-        "tcp": cfg.source.tcp.host,
-    }
-
-
-def _persistable(cfg, file_target: dict):
+def _persistable(cfg: Config, file_target: ConnectionTarget) -> Config:
     """A copy of ``cfg`` safe to write back: edits (channels, ...) kept, connection target as
-    it was in the file (not what a ``--source`` flag or a TUI ``ble on`` / ``ble off`` set)."""
+    it was in the file (not what a ``--source`` flag or a TUI ``ble on`` / ``tcp <host>`` set)."""
     out = cfg.model_copy(deep=True)
-    out.source.type = file_target["type"]
-    out.source.port = file_target["port"]
-    out.source.ble.device = file_target["ble"]
-    out.source.tcp.host = file_target["tcp"]
+    file_target.apply_to(out)
     return out
 
 
@@ -143,7 +129,7 @@ def main(
     tui = not no_tui
 
     cfg = load_config(config)
-    file_target = _connection_target(cfg)  # before CLI overrides: what the file says
+    file_target = ConnectionTarget.from_config(cfg)  # before CLI overrides: what the file says
 
     if tui:
         logger.remove()
@@ -203,7 +189,7 @@ def _run_console(runtime: Runtime, cfg) -> None:
     console.print("\n[bold]Shutting down...[/]")
 
 
-def _run_tui(runtime: Runtime, cfg, config: Path, file_target: dict) -> None:
+def _run_tui(runtime: Runtime, cfg: Config, config: Path, file_target: ConnectionTarget) -> None:
     from meshtop.tui import MeshtopApp
 
     tui_app = MeshtopApp(
