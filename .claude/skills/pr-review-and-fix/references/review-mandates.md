@@ -17,7 +17,7 @@ Added to the spine's absolute triggers (a hit means full fanout):
 
 ```bash
 git diff --name-only origin/main...HEAD | grep -nE \
-  'meshtop/(bridge|local_fix|mesh_sender|position|config|cli)\.py|meshtop/sinks/|meshtop/sources/(aprs_tnc|js8call|meshtastic|lora|_mesh_decode)\.py'
+  'meshtop/(bridge|local_fix|mesh_sender|position|config|cli|runtime)\.py|meshtop/sinks/|meshtop/sources/(aprs_tnc|js8call|meshtastic|lora|_mesh_decode)\.py'
 ```
 
 ## Documentation paths
