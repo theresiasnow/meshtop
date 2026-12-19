@@ -19,6 +19,7 @@ from loguru import logger
 
 from meshtop.config import GpsdConfig
 from meshtop.position import Position
+from meshtop.sinks._net import listen_socket
 
 _VERSION = {
     "class": "VERSION",
@@ -97,16 +98,12 @@ class GpsdSink:
 
     def start(self) -> None:
         self._stop.clear()
-        self._server_sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-        self._server_sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-        self._server_sock.bind(("0.0.0.0", self._cfg.port))
-        self._server_sock.listen(5)
+        self._server_sock = listen_socket("gpsd server", self._cfg.host, self._cfg.port)
         self._server_sock.settimeout(1.0)
         self._accept_thread = threading.Thread(
             target=self._accept_loop, daemon=True, name="gpsd-accept"
         )
         self._accept_thread.start()
-        logger.info(f"gpsd server listening on port {self._cfg.port}")
 
     def stop(self) -> None:
         self._stop.set()

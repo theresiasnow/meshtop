@@ -238,5 +238,5 @@ class Js8CallSource:
                 timestamp=ts,
                 source_type="js8call",
             )
-            logger.info(f"JS8 message from {from_call}: {text[:60]}")
+            logger.info(f"JS8 message from {from_call} ({len(text)} chars)")
             self._on_text(msg)

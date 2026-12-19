@@ -13,7 +13,9 @@ class RigtopSink:
     """Thin wrapper around NmeaServer using RigtopConfig port."""
 
     def __init__(self, cfg: RigtopConfig) -> None:
-        self._server = NmeaServer(NmeaServerConfig(enabled=cfg.enabled, port=cfg.port))
+        self._server = NmeaServer(
+            NmeaServerConfig(enabled=cfg.enabled, host=cfg.host, port=cfg.port)
+        )
 
     def start(self) -> None:
         self._server.start()
