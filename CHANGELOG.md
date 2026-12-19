@@ -1,3 +1,9 @@
+## v0.8.1 (2026-12-19)
+
+### Fix
+
+- **position**: only trusted local fixes feed GPS outputs and beacons (#26)
+
 ## v0.8.0 (2026-05-19)
 
 ### Feat
