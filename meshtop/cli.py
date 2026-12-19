@@ -83,6 +83,21 @@ class TuiListener(Listener):
     def on_rigctld_connected(self, connected: bool) -> None:
         self._app.on_rigctld_connected(connected)
 
+    def on_connection_state(self, state: ConnectionState, detail: str = "") -> None:
+        if state is ConnectionState.FAILED:
+            title, severity = "Connection failed", "error"
+        elif state is ConnectionState.DISCONNECTED and detail == "link lost":
+            title, severity = "Link lost", "warning"
+        else:
+            return
+        message = detail or title
+        try:
+            self._app.call_from_thread(
+                lambda: self._app.notify(message, title=title, severity=severity, timeout=12)
+            )
+        except Exception:
+            logger.warning(f"{title}: {message}")
+
 
 _OPT_CONFIG = typer.Option(
     Path("meshtop.toml"), "--config", "-c", metavar="FILE", help="Config file"
@@ -142,13 +157,26 @@ def _run_console(runtime: Runtime, cfg) -> None:
         console.print(f"[bold red]Startup failed:[/] {exc}")
         raise typer.Exit(1) from exc
 
+    summary = runtime.active_summary()
+    if summary:
+        console.print("[bold]Active outputs:[/]")
+        for line in summary:
+            console.print(f"  - {line}", style="dim", markup=False)
+
+    failures: list[str] = []
+
+    def _on_connect_done(err: str | None) -> None:
+        if err and not runtime.stopping:
+            failures.append(err)
+            runtime.request_stop()
+
     if cfg.source.type != "none":
-        err = runtime.connect()
-        if err:
-            console.print(f"[bold red]Connection failed:[/] {err}")
-            raise typer.Exit(1)
+        runtime.connect_async(_on_connect_done)
 
     runtime.wait_stopped()
+    if failures:
+        console.print(f"[bold red]Connection failed:[/] {failures[0]}")
+        raise typer.Exit(1)
     console.print("\n[bold]Shutting down...[/]")
 
 
@@ -168,7 +196,8 @@ def _run_tui(runtime: Runtime, cfg, config: Path) -> None:
     )
     runtime.add_listener(TuiListener(tui_app))
 
-    # The TUI is a view: connect/disconnect/send go through the runtime.
+    # The TUI is a view: connect/disconnect and the live interface come from the runtime
+    # (the TUI still sends through mesh_sender itself).
     tui_app._on_connect = lambda src_type, device: runtime.connect(src_type, device, attempts=1)  # type: ignore[attr-defined]
     tui_app._on_disconnect = runtime.disconnect  # type: ignore[attr-defined]
     tui_app._get_iface = runtime.iface  # type: ignore[attr-defined]
@@ -188,15 +217,9 @@ def _run_tui(runtime: Runtime, cfg, config: Path) -> None:
     if cfg.source.type != "none":
 
         def _report(err: str | None) -> None:
+            # The user-facing toast comes from TuiListener.on_connection_state(FAILED).
             if err:
-                try:
-                    tui_app.call_from_thread(
-                        lambda: tui_app.notify(
-                            err, title="Connection failed", severity="error", timeout=12
-                        )
-                    )
-                except Exception:
-                    logger.warning(f"Connection failed: {err}")
+                logger.warning(f"Connection failed: {err}")
 
         runtime.connect_async(_report)
 

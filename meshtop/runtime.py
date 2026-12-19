@@ -12,6 +12,7 @@ sources / the opted-in observer, and the primary source connects only on ``conne
 from __future__ import annotations
 
 import threading
+import time
 from collections.abc import Callable
 from enum import StrEnum
 from typing import Any
@@ -27,6 +28,10 @@ from meshtop.sinks.gpsd import GpsdSink
 from meshtop.sinks.nmea_server import NmeaServer
 from meshtop.sinks.rigtop import RigtopSink
 from meshtop.sources.meshtastic import MeshtasticSource
+
+_MAX_RECONNECT_CYCLES = 10  # consecutive auto-reconnect cycles before giving up
+_RECONNECT_BACKOFF_CAP = 300.0  # seconds; ceiling for the pre-cycle backoff delay
+_STABLE_LINK_SECS = 60.0  # a link up this long resets the reconnect-cycle counter
 
 
 def friendly_error(exc: Exception) -> str:
@@ -137,7 +142,12 @@ def start_mqtt_observer(cfg, on_nodeinfo, on_text, factory=MeshtasticSource):
 
 
 class _MeshSender:
-    """Bridge sender for the Meshtastic mesh, over the live interface (or TCP fallback)."""
+    """Bridge sender for the Meshtastic mesh, over the live interface.
+
+    Only an MQTT primary source (which has no interface of its own) with a configured
+    ``device_host`` may fall back to a fresh TCP interface; otherwise a missing live
+    interface means the link is down and the send must fail, not open a new connection.
+    """
 
     def __init__(self, runtime: Runtime) -> None:
         self._rt = runtime
@@ -146,7 +156,10 @@ class _MeshSender:
         from meshtop import mesh_sender
 
         cfg = self._rt.cfg
-        mesh_sender.send_text(cfg.source.lora, cfg.source.port, dest, text, iface=self._rt.iface())
+        iface = self._rt.iface()
+        if iface is None and not (cfg.source.type == "lora" and cfg.source.lora.device_host):
+            raise ConnectionError("mesh link down")
+        mesh_sender.send_text(cfg.source.lora, cfg.source.port, dest, text, iface=iface)
 
 
 class Runtime:
@@ -168,6 +181,12 @@ class Runtime:
         self._source: Any = None
         self._observer: Any = None
         self._cancel = threading.Event()  # cancels the connect in progress
+        self._epoch = 0  # bumped by every connect/disconnect/stop request (guarded by _state_lock)
+        self._source_gen = (
+            0  # identifies the current source; late callbacks of old ones are ignored
+        )
+        self._reconnect_cycles = 0  # consecutive auto-reconnect cycles without a stable link
+        self._connected_at: float | None = None  # monotonic time the link last became CONNECTED
         self._stopping = threading.Event()
         self._stopped = False
         self._started = False
@@ -260,8 +279,56 @@ class Runtime:
         return self._stopping.is_set()
 
     def iface(self) -> Any:
-        """The live device interface of the primary source, or None."""
-        return getattr(self._source, "_iface", None) if self._source else None
+        """The live device interface of the primary source, or None unless CONNECTED."""
+        src = self._source
+        if src is None or self._state is not ConnectionState.CONNECTED:
+            return None
+        return getattr(src, "_iface", None)
+
+    def active_summary(self) -> list[str]:
+        """Short, secret-free lines describing what this runtime will transmit/connect to."""
+        cfg = self.cfg
+        lines: list[str] = []
+        if cfg.tnc.enabled:
+            base = f"TNC KISS {cfg.tnc.host}:{cfg.tnc.port}"
+            if cfg.tnc.beacon_interval > 0:
+                lines.append(f"{base} — APRS beacon every {cfg.tnc.beacon_interval}s")
+            else:
+                lines.append(f"{base} — no beacon")
+        if cfg.js8call.enabled:
+            lines.append(f"JS8Call {cfg.js8call.host}:{cfg.js8call.port}")
+        if cfg.radio.enabled:
+            lines.append(f"rigctld {cfg.radio.host}:{cfg.radio.port}")
+        if cfg.aprs.enabled:
+            lines.append(f"APRS-IS beacon -> {cfg.aprs.server}:{cfg.aprs.port}")
+        if cfg.nmea_server.enabled:
+            lines.append(f"NMEA server {cfg.nmea_server.host}:{cfg.nmea_server.port}")
+        if cfg.gpsd.enabled:
+            lines.append(f"gpsd server {cfg.gpsd.host}:{cfg.gpsd.port}")
+        if cfg.rigtop.enabled:
+            lines.append(f"rigtop server {cfg.rigtop.host}:{cfg.rigtop.port}")
+        if cfg.bridge.routes:
+            lines.append(f"bridge routes: {len(cfg.bridge.routes)}")
+        lora = cfg.source.lora
+        if lora.observe:
+            lines.append(f"MQTT observer: {lora.broker}:{lora.port}")
+        if cfg.source.type == "lora":
+            lines.append(f"MQTT source: {lora.broker}:{lora.port}")
+        return lines
+
+    def _preempt(self, *, signal_safe: bool = False) -> int:
+        """Invalidate every connect in progress or queued: bump the epoch, set the cancel event.
+
+        Returns the new epoch. ``signal_safe`` skips the lock (used from ``request_stop``).
+        """
+        if signal_safe:
+            self._epoch += 1
+            self._cancel.set()
+            return self._epoch
+        with self._state_lock:
+            self._epoch += 1
+            self._cancel.set()
+            return self._epoch
 
     def _set_state(self, state: ConnectionState, detail: str = "") -> None:
         with self._state_lock:
@@ -324,13 +391,34 @@ class Runtime:
         device: str | None = None,
         attempts: int | None = None,
     ) -> str | None:
-        """(Re)connect the primary source with bounded retries. Returns an error or None."""
+        """(Re)connect the primary source with bounded retries. Returns an error or None.
+
+        Pre-empts any connect/auto-reconnect already running or queued on the lock.
+        """
+        with self._state_lock:
+            self._reconnect_cycles = 0  # an interactive connect starts a fresh backoff history
+        return self._connect(source_type, device, attempts, None)
+
+    def _connect(
+        self,
+        source_type: str | None,
+        device: str | None,
+        attempts: int | None,
+        expect_epoch: int | None,
+    ) -> str | None:
+        """Body of :meth:`connect`. ``expect_epoch`` is set by auto-reconnect: it does not
+        pre-empt anyone, and is cancelled by any later connect/disconnect/stop instead."""
+        my_epoch = self._preempt() if expect_epoch is None else expect_epoch
         with self._connect_lock:
-            cancel = threading.Event()
-            self._cancel = cancel
-            self._teardown_source()
             if self._stopping.is_set():
+                self._teardown_source()
                 return "shutting down"
+            with self._state_lock:
+                if self._epoch != my_epoch:
+                    return "cancelled"
+                cancel = threading.Event()
+                self._cancel = cancel
+            self._teardown_source()
             if source_type:
                 self.cfg.source.type = source_type  # type: ignore[assignment]
                 if source_type == "ble":
@@ -345,18 +433,27 @@ class Runtime:
 
             total = attempts or self.cfg.source.connect_attempts
             last = ""
+
+            def cancelled() -> bool:
+                return cancel.is_set() or self._stopping.is_set() or self._epoch != my_epoch
+
             for i in range(total):
-                if cancel.is_set() or self._stopping.is_set():
+                if cancelled():
                     self._set_state(ConnectionState.DISCONNECTED, "cancelled")
                     return "cancelled"
                 self._set_state(ConnectionState.CONNECTING, f"attempt {i + 1}/{total}")
+                # Fail closed: until _drain() reads the new device's id, nothing is "local".
+                self._reset_identity()
+                with self._state_lock:
+                    self._source_gen += 1
+                    gen = self._source_gen
                 src = self._source_factory(
                     self.cfg,
                     self._on_position,
                     lambda m: self._emit("on_telemetry", m),
                     lambda n: self._emit("on_nodeinfo", n),
                     self._on_text,
-                    self._on_link_status,
+                    lambda ok, g=gen: self._on_link_status(ok, g),
                     on_traceroute=lambda t: self._emit("on_traceroute", t),
                 )
                 try:
@@ -369,11 +466,12 @@ class Runtime:
                         self._set_state(ConnectionState.DISCONNECTED, "cancelled")
                         return "cancelled"
                     continue
-                if cancel.is_set() or self._stopping.is_set():
+                if cancelled():
                     self._safe_stop(src)
                     self._set_state(ConnectionState.DISCONNECTED, "cancelled")
                     return "cancelled"
                 self._source = src
+                self._connected_at = time.monotonic()
                 self._set_state(ConnectionState.CONNECTED)
                 self._drain(src)
                 return None
@@ -381,8 +479,8 @@ class Runtime:
             return last
 
     def disconnect(self) -> None:
-        """Cancel any connect in progress and close the primary source."""
-        self._cancel.set()
+        """Cancel any connect in progress or queued, and close the primary source."""
+        self._preempt()
         with self._connect_lock:
             self._teardown_source()
             self.cfg.source.type = "none"  # type: ignore[assignment]
@@ -392,7 +490,7 @@ class Runtime:
     def request_stop(self) -> None:
         """Signal-safe: ask the runtime to shut down (``stop()`` does the work)."""
         self._stopping.set()
-        self._cancel.set()
+        self._preempt(signal_safe=True)
 
     def wait_stopped(self, poll: float = 0.5) -> None:
         """Block until :meth:`request_stop` / :meth:`stop` (interruptible on Windows)."""
@@ -454,6 +552,9 @@ class Runtime:
     def _teardown_source(self) -> None:
         """Close the primary source. Marks the link down first so its own
         disconnect callback is not mistaken for a lost link (no reconnect loop)."""
+        with self._state_lock:
+            self._source_gen += 1  # late callbacks of the closing source are now stale
+        self._reset_identity()
         src, self._source = self._source, None
         if src is None:
             return
@@ -477,6 +578,11 @@ class Runtime:
             source_tag=self.cfg.source.type,
             on_my_node_id=self._set_local_node_id,
         )
+
+    def _reset_identity(self) -> None:
+        """Forget the previous device's node id so the gate and bridge fail closed."""
+        self.fix_gate.local_node_id = ""
+        self._local_ids["mesh"] = set()
 
     def _set_local_node_id(self, nid: str) -> None:
         self.fix_gate.local_node_id = nid
@@ -513,9 +619,23 @@ class Runtime:
         )
         self._emit("on_delivery", d)
 
-    def _on_link_status(self, connected: bool) -> None:
+    def _on_link_status(self, connected: bool, gen: int | None = None) -> None:
+        if gen is not None and gen != self._source_gen:
+            return  # a closed/replaced source reporting late; says nothing about the current one
         self._emit("on_link_status", connected)
-        if connected or self._stopping.is_set():
+        if self._stopping.is_set():
+            return
+        if connected:
+            # A transport that recovers by itself (e.g. paho reconnecting MQTT). The initial
+            # on_status(True) fired inside start() sees _source still None: no state change.
+            with self._state_lock:
+                recovered = self._source is not None and self._state is ConnectionState.DISCONNECTED
+                if recovered:
+                    self._state = ConnectionState.CONNECTED
+                    self._connected_at = time.monotonic()
+            if recovered:
+                logger.info("primary source link restored")
+                self._emit("on_connection_state", ConnectionState.CONNECTED, "link restored")
             return
         with self._state_lock:
             was_up = self._state is ConnectionState.CONNECTED
@@ -526,4 +646,37 @@ class Runtime:
         logger.warning("primary source link lost")
         self._emit("on_connection_state", ConnectionState.DISCONNECTED, "link lost")
         if self.cfg.source.auto_reconnect:
-            self._spawn("src-reconnect", lambda: self.connect())
+            self._schedule_reconnect()
+
+    def _schedule_reconnect(self) -> None:
+        """Start one auto-reconnect cycle, with backoff across cycles and a hard cap."""
+        with self._state_lock:
+            stable = (
+                self._connected_at is not None
+                and time.monotonic() - self._connected_at >= _STABLE_LINK_SECS
+            )
+            if stable:
+                self._reconnect_cycles = 0
+            cycles = self._reconnect_cycles
+            give_up = cycles >= _MAX_RECONNECT_CYCLES
+            if not give_up:
+                self._reconnect_cycles += 1
+            epoch = self._epoch
+            cancel = self._cancel
+        if give_up:
+            logger.warning(f"auto-reconnect: giving up after {_MAX_RECONNECT_CYCLES} cycles")
+            self._set_state(
+                ConnectionState.FAILED, f"giving up after {_MAX_RECONNECT_CYCLES} reconnect cycles"
+            )
+            return
+        delay = min(self.cfg.source.retry_delay * 2**cycles, _RECONNECT_BACKOFF_CAP)
+
+        def run() -> None:
+            # Wait out the backoff; any connect/disconnect/stop in the meantime cancels it.
+            if delay > 0 and cancel.wait(delay):
+                return
+            if self._stopping.is_set() or self._epoch != epoch:
+                return
+            self._connect(None, None, None, epoch)
+
+        self._spawn("src-reconnect", run)

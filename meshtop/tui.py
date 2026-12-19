@@ -819,7 +819,7 @@ class MeshtopApp(App[None]):
         self._beacon_enabled = True
         self._last_pos: Position | None = None
         self._last_node: NodeInfo | None = None
-        self._local_node_id: str = ""  # set by cli._drain after connect
+        self._local_node_id: str = ""  # set by TuiListener from the runtime after connect
         self._local_node_long: str = ""
         self._local_node_short: str = ""
         self._tnc_connected = False
