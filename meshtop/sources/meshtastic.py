@@ -41,7 +41,7 @@ class NodeInfo:
     last_heard: datetime | None = None
     battery_level: int | None = None
     voltage: float | None = None
-    source_type: str = "mesh"  # "mesh" | "aprs" | "js8call"
+    source_type: str = "mesh"  # "mesh" | "mqtt" | "aprs" | "js8call"
 
 
 @dataclass
@@ -51,7 +51,7 @@ class TextMessage:
     text: str = ""
     channel: str = ""
     timestamp: datetime = field(default_factory=lambda: datetime.now(UTC))
-    source_type: str = "mesh"  # "mesh" | "aprs" | "js8call"
+    source_type: str = "mesh"  # "mesh" | "mqtt" | "aprs" | "js8call"
     msg_id: str = ""  # stable transport-level message id when the protocol has one
 
 
@@ -178,7 +178,7 @@ class MeshtasticSource:
         pn = data.portnum
         try:
             if pn == portnums_pb2.POSITION_APP:
-                self._handle_position(data.payload)
+                self._handle_position(data.payload, packet)
             elif pn == portnums_pb2.TELEMETRY_APP:
                 self._handle_telemetry(data.payload)
             elif pn == portnums_pb2.NODEINFO_APP:
@@ -188,7 +188,7 @@ class MeshtasticSource:
         except Exception as e:
             logger.debug(f"Failed to decode portnum={pn}: {e}")
 
-    def _handle_position(self, payload: bytes) -> None:
+    def _handle_position(self, payload: bytes, packet: MeshPacket) -> None:
         if not self._on_position:
             return
         p = MeshPosition()
@@ -203,7 +203,15 @@ class MeshtasticSource:
             course=float(p.ground_track) if p.ground_track else 0.0,
             fix=True,
             sats=p.sats_in_view,
-            timestamp=datetime.now(UTC),
+            timestamp=(
+                datetime.fromtimestamp(p.time, UTC)
+                if p.time
+                else datetime.fromtimestamp(packet.rx_time, UTC)
+                if packet.rx_time
+                else datetime.now(UTC)
+            ),
+            node_id=f"!{getattr(packet, 'from'):08x}",
+            source="mqtt",
         )
         logger.info(f"Position: lat={pos.lat:.5f} lon={pos.lon:.5f} alt={pos.alt}m sats={pos.sats}")
         self._on_position(pos)
@@ -241,6 +249,7 @@ class MeshtasticSource:
             short_name=u.short_name,
             hw_model=u.hw_model,
             role=role,
+            source_type="mqtt",
         )
         logger.debug(f"NodeInfo: {node.long_name} ({node.short_name})")
         self._on_nodeinfo(node)
@@ -256,9 +265,10 @@ class MeshtasticSource:
             to_id=to_id,
             text=text,
             channel=channel,
+            source_type="mqtt",
             msg_id=str(packet.id) if packet.id else "",
         )
-        logger.info(f"Text [{from_id} -> {to_id}] ch={channel!r}: {text}")
+        logger.info(f"Text [{from_id} -> {to_id}] ch={channel!r} ({len(text)} chars)")
         self._on_text(msg)
 
     def _decrypt(self, packet: MeshPacket, key: bytes):

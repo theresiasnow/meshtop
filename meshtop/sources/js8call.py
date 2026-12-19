@@ -231,7 +231,14 @@ class Js8CallSource:
         if m and self._on_position:
             latlon = _maidenhead_to_latlon(m.group(1))
             if latlon:
-                pos = Position(lat=latlon[0], lon=latlon[1], fix=True, timestamp=ts)
+                pos = Position(
+                    lat=latlon[0],
+                    lon=latlon[1],
+                    fix=True,
+                    timestamp=ts,
+                    node_id=from_call,
+                    source="js8call",
+                )
                 logger.debug(f"JS8Call grid from {from_call}: {m.group(1)}")
                 self._on_position(pos)
 
@@ -245,5 +252,5 @@ class Js8CallSource:
                 source_type="js8call",
                 msg_id=str(msg_id),
             )
-            logger.info(f"JS8 message from {from_call}: {text[:60]}")
+            logger.info(f"JS8 message from {from_call} ({len(text)} chars)")
             self._on_text(msg)

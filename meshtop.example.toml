@@ -11,6 +11,8 @@ password = "large4cats"
 topic    = "msh/EU_868/SE/#"
 node_id  = "!7a78e5e3"     # filter to own node only
 primary_key = "AQ=="       # primary channel (index 0) PSK — AQ== = Meshtastic default 128-bit key
+observe  = false           # opt in: passive background MQTT node observer (connects to the broker
+                           # even when BLE/serial/TCP is the primary source)
 device_host = ""           # optional: TCP node IP for sending (e.g. "192.168.1.100"); leave blank if using BLE/serial
 
 [source.lora.channels.LongFast]
@@ -24,6 +26,7 @@ key       = "base64-psk-here"    # AQ== = Meshtastic default · 16-byte b64 = AE
 
 [nmea_server]
 enabled = true
+host    = "127.0.0.1"    # loopback only; set "0.0.0.0" to let pi-star on another machine connect
 port    = 10110          # pi-star points here
 
 [aprs]
@@ -36,10 +39,12 @@ interval  = 60           # seconds between beacons
 
 [gpsd]
 enabled = true
+host    = "127.0.0.1"    # loopback only; set "0.0.0.0" to expose to other machines
 port    = 2947
 
 [rigtop]
 enabled = false
+host    = "127.0.0.1"    # loopback only; set "0.0.0.0" to expose to other machines
 port    = 10111
 
 # ── APRS over RF via Direwolf KISS TCP ───────────────────────────────────────

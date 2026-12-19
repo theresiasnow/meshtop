@@ -205,6 +205,8 @@ class NodesPanel(Static):
                     txt.append("(RF)  ", style="yellow")
                 elif src == "js8call":
                     txt.append("(JS8) ", style="green")
+                elif src == "mqtt":
+                    txt.append("(MQTT)", style="blue")
                 else:
                     txt.append(" " * 6)
                 # role
@@ -1078,6 +1080,7 @@ class MeshtopApp(App[None]):
             "mesh": "[bold cyan]\\[MESH][/]",
             "aprs": "[bold yellow]\\[APRS][/]",
             "js8call": "[bold green]\\[JS8][/]",
+            "mqtt": "[bold blue]\\[MQTT][/]",
         }
         src_tag = _src_tags.get(m.source_type, f"[dim]\\[{m.source_type}][/]")
         self.query_one("#msg-log", RichLog).write(

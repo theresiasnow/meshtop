@@ -11,6 +11,7 @@ from loguru import logger
 
 from meshtop.config import NmeaServerConfig
 from meshtop.position import Position
+from meshtop.sinks._net import listen_socket
 
 
 def _nmea_checksum(sentence: str) -> str:
@@ -89,16 +90,12 @@ class NmeaServer:
 
     def start(self) -> None:
         self._stop.clear()
-        self._server_sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-        self._server_sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-        self._server_sock.bind(("0.0.0.0", self._cfg.port))
-        self._server_sock.listen(5)
+        self._server_sock = listen_socket("NMEA server", self._cfg.host, self._cfg.port)
         self._server_sock.settimeout(1.0)
         self._accept_thread = threading.Thread(
             target=self._accept_loop, daemon=True, name="nmea-accept"
         )
         self._accept_thread.start()
-        logger.info(f"NMEA server listening on port {self._cfg.port}")
 
     def stop(self) -> None:
         self._stop.set()
