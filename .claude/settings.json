@@ -22,7 +22,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "input=$(cat); case \"$input\" in *commit*) printf '%s' \"$input\" | uv run python \"$CLAUDE_PROJECT_DIR/.claude/hooks/block-main-commit.py\" ;; esac"
+            "command": "input=$(cat); case \"$input\" in *commit*) printf '%s' \"$input\" | uv run --directory \"$CLAUDE_PROJECT_DIR\" --no-sync python -I \"$CLAUDE_PROJECT_DIR/.claude/hooks/block-main-commit.py\" || { echo \"block-main-commit: guard did not run (launch failed); this command was not checked\" >&2; exit 1; } ;; esac"
           }
         ]
       }

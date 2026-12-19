@@ -55,10 +55,10 @@ jobs:
         run: uv sync --group dev
 
       - name: Ruff — lint
-        run: uv run ruff check meshtop/
+        run: uv run ruff check meshtop/ .claude/hooks/
 
       - name: Ruff — format check
-        run: uv run ruff format --check meshtop/
+        run: uv run ruff format --check meshtop/ .claude/hooks/
 
   smoke:
     name: Smoke test (Python ${{ matrix.python }}, ${{ matrix.os }})
