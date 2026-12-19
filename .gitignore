@@ -13,6 +13,7 @@ meshtop.toml
 test_*.py
 .claude/*
 !.claude/settings.json
+!.claude/hooks
 # The skill overlays are shared config, not local state: the skill BODY is
 # global (symlinked from the claude-skills spine) and reads its overlay files to
 # learn this repo's gates and conventions. Untracked, they would be invisible to everyone else
