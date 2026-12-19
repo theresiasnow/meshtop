@@ -6,7 +6,8 @@
 meshtop/
   __init__.py
   __main__.py
-  cli.py           # entry point, argument parsing, startup/shutdown, rich output
+  cli.py           # entry point, argument parsing; console and TUI are thin views of the runtime
+  runtime.py       # UI-independent core: sinks, radio sources, bridge, source connect/retry/stop
   config.py        # Pydantic models + TOML loader
   position.py      # Position dataclass (lat, lon, alt, speed, course, fix)
   sources/
@@ -29,8 +30,9 @@ tests/
 ## Key conventions
 
 - Config is loaded once in `cli.main()` — pass values down, don't re-read TOML at runtime
+- Orchestration lives in `Runtime`; views implement `runtime.Listener` and never start/stop adapters themselves. No `os._exit` — shut down via `Runtime.stop()`
 - Sources produce `Position` objects via callback; sinks consume them
-- All sinks run as background threads; main thread owns the source loop
+- All sinks run as background threads; `Runtime` owns the source lifecycle (connect on a worker thread, bounded retries) and the main thread runs the view (Textual, or a wait loop with `--no-tui`)
 - `position.py` is the shared data contract — no sink/source imports the other
 
 ## Running

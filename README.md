@@ -43,6 +43,12 @@ uv run meshtop --source serial --port COM4
 uv run meshtop --no-tui --debug       # plain console output with debug logging
 ```
 
+`--no-tui` runs the same runtime as the TUI: it starts every enabled sink and radio source (a
+Direwolf TNC with `beacon_interval > 0` **beacons on RF**, JS8Call, rigctld), the message bridge
+when `[[bridge.routes]]` are configured, and the MQTT observer when `source.lora.observe` is set.
+It prints an "Active outputs" list at startup. A failed startup connect (after
+`source.connect_attempts` tries) exits with code 1; Ctrl-C or SIGTERM exits normally.
+
 ### TUI commands
 
 | Command | Description |
