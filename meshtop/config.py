@@ -1,4 +1,5 @@
 import base64
+import re
 import tomllib
 from pathlib import Path
 from typing import Literal
@@ -148,11 +149,66 @@ class RigctldConfig(BaseModel):
     poll_interval: int = 5  # seconds
 
 
+Transport = Literal["mesh", "aprs", "js8call"]
+
+_MESH_ID_RE = re.compile(r"^![0-9a-f]{8}$")
+_CALLSIGN_RE = re.compile(r"^[A-Z0-9]{3,6}(-([0-9]|1[0-5]))?$")
+
+
+def normalize_address(transport: str, value: str) -> str:
+    """Return the canonical form of an address on a transport, or raise ValueError.
+
+    mesh: ``!xxxxxxxx`` node id.  aprs / js8call: callsign with optional SSID.
+    Broadcast and group addresses (``broadcast``, ``@ALLCALL``, ...) are rejected.
+    """
+    v = value.strip()
+    if transport == "mesh":
+        v = v.lower()
+        if not _MESH_ID_RE.match(v):
+            raise ValueError(f"invalid mesh node id {value!r} (expected !xxxxxxxx)")
+        return v
+    if transport in ("aprs", "js8call"):
+        v = v.upper()
+        if not _CALLSIGN_RE.match(v):
+            raise ValueError(f"invalid callsign {value!r}")
+        return v
+    raise ValueError(f"unknown transport {transport!r}")
+
+
+class BridgeRoute(BaseModel):
+    """One explicit, one-way forwarding rule.
+
+    Only direct messages from ``from_id`` (on ``source``) addressed to this station
+    are relayed, and only to the single destination ``to_id`` on ``target``.
+    """
+
+    source: Transport
+    target: Transport
+    from_id: str
+    to_id: str
+
+    @field_validator("to_id")
+    @classmethod
+    def _check_to(cls, v: str, info) -> str:
+        return normalize_address(info.data.get("target", ""), v)
+
+    @field_validator("from_id")
+    @classmethod
+    def _check_from(cls, v: str, info) -> str:
+        return normalize_address(info.data.get("source", ""), v)
+
+    @field_validator("target")
+    @classmethod
+    def _check_distinct(cls, v: str, info) -> str:
+        if v == info.data.get("source"):
+            raise ValueError("bridge route source and target must differ")
+        return v
+
+
 class BridgeConfig(BaseModel):
-    mesh_to_aprs: bool = False
-    mesh_to_js8call: bool = False
-    aprs_to_mesh: bool = False
-    js8call_to_mesh: bool = False
+    # Forwarding is opt-in: nothing is relayed unless a route is listed here.
+    routes: list[BridgeRoute] = []
+    max_attempts: int = 3  # total send attempts per forwarded message
 
 
 class Config(BaseModel):
@@ -172,6 +228,14 @@ def load_config(path: Path) -> Config:
         return Config()
     with path.open("rb") as f:
         data = tomllib.load(f)
+    legacy = {"mesh_to_aprs", "mesh_to_js8call", "aprs_to_mesh", "js8call_to_mesh"}
+    if legacy & set(data.get("bridge", {})):
+        from loguru import logger
+
+        logger.warning(
+            "[bridge] mesh_to_*/..._to_mesh flags are no longer supported and are ignored; "
+            "define explicit [[bridge.routes]] entries to enable forwarding"
+        )
     return Config.model_validate(data)
 
 
