@@ -57,7 +57,10 @@ class BleSource:
                     client.pair()
                     logger.debug("BLE pair() succeeded (or already bonded)")
                 except Exception as pair_exc:
-                    logger.debug(f"BLE pair() skipped: {pair_exc}")
+                    logger.warning(
+                        f"BLE pairing did not complete ({pair_exc}); continuing without a "
+                        f"verified bond — link security is whatever the device allows"
+                    )
                 client.discover()
                 return client
 

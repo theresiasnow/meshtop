@@ -74,6 +74,9 @@ class LoraSourceConfig(BaseModel):
     channels: dict[str, ChannelConfig] = {}  # named secondary channels (index 1+) → config
     # Meshtastic TCP server for sending (e.g. "192.168.1.100")
     device_host: str = ""
+    # Passive background MQTT node observer. Connects to the broker even when the primary
+    # source is BLE/serial/TCP, so it is OFF unless explicitly enabled.
+    observe: bool = False
 
     @field_validator("primary_key")
     @classmethod
@@ -101,6 +104,7 @@ class SourceConfig(BaseModel):
 
 class NmeaServerConfig(BaseModel):
     enabled: bool = True
+    host: str = "127.0.0.1"  # listen address; use "0.0.0.0" explicitly to serve other machines
     port: int = 10110
 
 
@@ -116,11 +120,13 @@ class AprsConfig(BaseModel):
 
 class GpsdConfig(BaseModel):
     enabled: bool = True
+    host: str = "127.0.0.1"  # listen address; use "0.0.0.0" explicitly to serve other machines
     port: int = 2947
 
 
 class RigtopConfig(BaseModel):
     enabled: bool = False
+    host: str = "127.0.0.1"  # listen address; use "0.0.0.0" explicitly to serve other machines
     port: int = 10111
 
 

@@ -45,6 +45,26 @@ def _friendly_error(exc: Exception) -> str:
     return f"{type(exc).__name__}: {msg}"
 
 
+def start_mqtt_observer(cfg, on_nodeinfo, on_text, factory=MeshtasticSource):
+    """Start the passive MQTT node observer if (and only if) ``source.lora.observe`` is set.
+
+    Returns the started source, or None when disabled / failed. Never connects otherwise.
+    """
+    if not cfg.source.lora.observe:
+        return None
+    obs_cfg = cfg.source.lora.model_copy(update={"node_id": ""})
+    # Forward text only when primary source is not lora (avoids duplicates when
+    # both the primary MQTT source and the observer would deliver the same packet).
+    obs_text = on_text if cfg.source.type != "lora" else None
+    obs = factory(obs_cfg, on_nodeinfo=on_nodeinfo, on_text=obs_text)
+    try:
+        obs.start()
+    except Exception as exc:
+        logger.warning(f"MQTT node observer failed: {exc}")
+        return None
+    return obs
+
+
 def _build_source(
     cfg, on_position, on_telemetry, on_nodeinfo, on_text, on_status, on_traceroute=None
 ):
@@ -368,21 +388,12 @@ def main(
         # Uses lora config but clears node_id filter so it sees all nodes, not just ours.
         mqtt_obs: list = [None]
 
-        def _start_mqtt_observer() -> None:
-            from meshtop.sources.meshtastic import MeshtasticSource
+        if cfg.source.lora.observe:
 
-            obs_cfg = cfg.source.lora.model_copy(update={"node_id": ""})
-            # Forward text only when primary source is not lora (avoids duplicates when
-            # both the primary MQTT source and the observer would deliver the same packet).
-            obs_text = on_text if cfg.source.type != "lora" else None
-            obs = MeshtasticSource(obs_cfg, on_nodeinfo=on_nodeinfo, on_text=obs_text)
-            try:
-                obs.start()
-                mqtt_obs[0] = obs
-            except Exception as exc:
-                logger.warning(f"MQTT node observer failed: {exc}")
+            def _run_mqtt_observer() -> None:
+                mqtt_obs[0] = start_mqtt_observer(cfg, on_nodeinfo, on_text)
 
-        threading.Thread(target=_start_mqtt_observer, daemon=True, name="mqtt-obs").start()
+            threading.Thread(target=_run_mqtt_observer, daemon=True, name="mqtt-obs").start()
 
         if cfg.source.type != "none":
             src_ref[0] = _build_source(

@@ -297,7 +297,7 @@ class AprsTncSource:
                 timestamp=ts,
                 source_type="aprs",
             )
-            logger.info(f"APRS message from {from_call} to {addressee}: {msg_text}")
+            logger.info(f"APRS message from {from_call} to {addressee} ({len(msg_text)} chars)")
             self._on_text(msg)
 
     def _beacon_loop(self) -> None:

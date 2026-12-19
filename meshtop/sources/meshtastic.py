@@ -41,7 +41,7 @@ class NodeInfo:
     last_heard: datetime | None = None
     battery_level: int | None = None
     voltage: float | None = None
-    source_type: str = "mesh"  # "mesh" | "aprs" | "js8call"
+    source_type: str = "mesh"  # "mesh" | "mqtt" | "aprs" | "js8call"
 
 
 @dataclass
@@ -51,7 +51,7 @@ class TextMessage:
     text: str = ""
     channel: str = ""
     timestamp: datetime = field(default_factory=lambda: datetime.now(UTC))
-    source_type: str = "mesh"  # "mesh" | "aprs" | "js8call"
+    source_type: str = "mesh"  # "mesh" | "mqtt" | "aprs" | "js8call"
 
 
 @dataclass
@@ -248,6 +248,7 @@ class MeshtasticSource:
             short_name=u.short_name,
             hw_model=u.hw_model,
             role=role,
+            source_type="mqtt",
         )
         logger.debug(f"NodeInfo: {node.long_name} ({node.short_name})")
         self._on_nodeinfo(node)
@@ -258,8 +259,10 @@ class MeshtasticSource:
         from_id = f"!{getattr(packet, 'from'):08x}"
         to_id = f"!{packet.to:08x}" if packet.to != 0xFFFFFFFF else "broadcast"
         text = payload.decode("utf-8", errors="replace")
-        msg = TextMessage(from_id=from_id, to_id=to_id, text=text, channel=channel)
-        logger.info(f"Text [{from_id} -> {to_id}] ch={channel!r}: {text}")
+        msg = TextMessage(
+            from_id=from_id, to_id=to_id, text=text, channel=channel, source_type="mqtt"
+        )
+        logger.info(f"Text [{from_id} -> {to_id}] ch={channel!r} ({len(text)} chars)")
         self._on_text(msg)
 
     def _decrypt(self, packet: MeshPacket, key: bytes):
