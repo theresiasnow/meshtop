@@ -1,3 +1,9 @@
+## v0.8.3 (2026-12-19)
+
+### Fix
+
+- **bridge**: explicit routes, direct-only relay and tracked delivery (#27)
+
 ## v0.8.2 (2026-12-19)
 
 ### Fix
