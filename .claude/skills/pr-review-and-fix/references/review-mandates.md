@@ -6,6 +6,14 @@ via Direwolf, JS8Call, gpsd/NMEA servers for pi-star and rigtop, a Textual TUI).
 can put a transmission on the air or publish the operator's location, so "wrong" can mean an
 RF packet or a leaked position, not only a bad display.
 
+## Suite context
+
+MeshTop is an independent mesh TUI and runtime. It is not a RigTop plugin.
+Cross-project rules live in radio-ops, not here: [architecture](https://github.com/theresiasnow/radio-ops/blob/main/ARCHITECTURE.md),
+[plugin architecture](https://github.com/theresiasnow/radio-ops/blob/main/PLUGINS.md) and [contracts](https://github.com/theresiasnow/radio-ops/blob/main/integration/CONTRACTS.md). They
+describe a target design: do not flag the absence of something that is not built yet; flag a
+diff that moves away from the design or contradicts a contract. Cite the document section.
+
 ## Reviewer types
 
 No repo-defined reviewer types (there is no `.claude/agents/`): use `general-purpose` for all
@@ -59,6 +67,13 @@ loop. Flag a second implementation of something that exists (`LocalFixGate`, `no
 `tui.py` (~1,500 lines) that belongs in a source/sink/helper, and new coupling between sinks.
 Desktop/TUI code must not reach into another component's private state.
 
+Suite boundaries: MeshTop must stay independently developable, installable and runnable. Flag any
+import of `rigtop` or `aprsd`, registration as a RigTop panel or plugin, or embedding another
+product's UI or state. APRS belongs to APRSd: flag new APRS packet, ACK, beacon or route logic
+(the legacy `[aprs]` and `[tnc]` sinks are a migration path, meshtop#22); an APRS gateway uses
+the APRSd HTTP/SSE API, never a second APRS implementation or a direct KISS session
+(meshtop#41). A client of another service is an adapter chosen by explicit configuration.
+
 ## Agent 3 — security (`lens: security`)
 
 Network surface: the NMEA, gpsd and rigtop servers must bind loopback unless the user sets
@@ -84,7 +99,7 @@ one that fails without the fix. New test files match `.gitignore`'s `test_*.py` 
 force-added (`git add -f`): flag a PR whose new tests are not in the diff. Apply the shared
 `references/test-quality.md` contract.
 
-## Agent 5 — domain risk: transmit, location privacy and exposure (`lens: domain`)
+## Agent 5 — domain risk: transmit, location privacy, exposure and product boundaries (`lens: domain`)
 
 This repo's fifth agent. Cover only what the diff touches; return `[]` otherwise.
 
@@ -101,6 +116,18 @@ This repo's fifth agent. Cover only what the diff touches; return `[]` otherwise
 - **Protocol framing.** KISS FEND/FESC escaping, AX.25 callsign/SSID encoding, APRS message
   limits (67 chars) and `{seq`/`msgNo` handling, NMEA checksum and hemisphere/sign, Maidenhead
   precision, Meshtastic PSK expansion (`AQ==` shorthand) and node-id format `!xxxxxxxx`.
+- **Product and service boundaries.** A MeshTop local API (meshtop#40) is loopback by default,
+  versioned and additive, read-only first, with authenticated state-changing requests; it exposes
+  mesh state, not another product's. Node ids stay namespaced (`!xxxxxxxx`, never a bare
+  callsign), cross-network delivery is tracked per leg (an ACK on one leg proves nothing about
+  the other), and private or encrypted mesh content never goes to public radio.
+- **Hamlib / CAT.** The `[radio]` rigctld monitor is read-only status. It must never send a set
+  command or key PTT, or become a second CAT session: RigTop owns CAT. Polling is bounded and a
+  failure reads as unavailable, not as a stale value shown as live.
+- **RF transport abstraction.** The KISS source (`aprs_tnc.py`) talks generic KISS to a configured
+  host and port (Dire Wolf, Graywolf or an external TNC): no vendor assumptions in framing or
+  logic, and no vendor process management mixed in. A KISS enqueue is not proof of transmission,
+  and `beacon_interval > 0` keys RF, so a default that enables it is a defect.
 - **Threads and lifecycle.** Callbacks arrive on device, pubsub, MQTT and socket threads; the
   Textual UI may only be touched through `post_message` / `call_from_thread`. Every started
   socket/thread/client needs a matching stop that is safe to call twice; no unbounded waits or
