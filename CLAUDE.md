@@ -43,6 +43,8 @@ tests/
 
 ## Running
 
+`make help` lists shortcuts; `make check` runs what CI runs (lint, format check, tests). Plain `uv` commands below work without make.
+
 ```
 uv run meshtop --help
 uv run meshtop --source serial --port COM3
