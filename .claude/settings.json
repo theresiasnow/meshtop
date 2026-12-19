@@ -22,8 +22,7 @@
         "hooks": [
           {
             "type": "command",
-            "if": "Bash(git commit:*)",
-            "command": "branch=$(git rev-parse --abbrev-ref HEAD 2>/dev/null); if [ \"$branch\" = \"main\" ]; then echo '{\"continue\": false, \"stopReason\": \"Direct commits to main are not allowed. Create a feat/* or fix/* branch first per CLAUDE.md.\"}'; fi"
+            "command": "input=$(cat); case \"$input\" in *commit*) printf '%s' \"$input\" | uv run python \"$CLAUDE_PROJECT_DIR/.claude/hooks/block-main-commit.py\" ;; esac"
           }
         ]
       }
