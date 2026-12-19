@@ -1,5 +1,10 @@
 # meshtop — Claude Code instructions
 
+## Product architecture
+
+Read [ARCHITECTURE.md](ARCHITECTURE.md) and [ROADMAP.md](ROADMAP.md) before changing inter-app boundaries, transport selection or runtime ownership. The shared architecture is linked there; it is the target design, not proof that future interfaces exist. Follow the existing implementation contracts until explicitly migrated.
+
+
 ## Project layout
 
 ```
