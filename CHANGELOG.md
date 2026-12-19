@@ -1,3 +1,9 @@
+## v0.8.4 (2026-12-19)
+
+### Fix
+
+- **runtime**: share one connection lifecycle between console and TUI (#30)
+
 ## v0.8.3 (2026-12-19)
 
 ### Fix
