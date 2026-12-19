@@ -174,8 +174,7 @@ def _pos(p: dict, packet: dict, from_id: str, cb: Callable, tag: str) -> None:
         source="mesh",
     )
     logger.info(
-        f"[{tag}] POS {from_id} lat={pos.lat:.5f} lon={pos.lon:.5f} "
-        f"alt={pos.alt}m sats={pos.sats}"
+        f"[{tag}] POS {from_id} lat={pos.lat:.5f} lon={pos.lon:.5f} alt={pos.alt}m sats={pos.sats}"
     )
     cb(pos)
 
