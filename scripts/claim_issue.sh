@@ -57,6 +57,17 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
 die() { echo "claim_issue: $*" >&2; exit 1; }
 
+# Short host name. `hostname -s` is not portable (Git Bash on Windows rejects `-s`), so take the
+# plain name and drop any domain part. Fail closed on an empty name: two hosts that both fell back
+# to a placeholder would share an agent id and the claim could no longer arbitrate between them.
+_short_host() {
+  local h
+  h="$(hostname 2>/dev/null)" || h=""
+  h="${h%%.*}"
+  [[ -n "$h" ]] || die "cannot determine the host name"
+  printf '%s' "$h"
+}
+
 # --- self-test (hermetic: a stub `gh` on PATH, a throwaway git repo, no network) ---
 # Proves each exit code can occur and that repo, label and staleness come from the
 # remote / conf / env as documented. Runs a COPY of this file inside a temporary
@@ -153,7 +164,7 @@ c=json.load(open(f)); c.append({"body":"<!-- agent-claim -->\nagent: "+who,"crea
   _st_has() { grep -qF -- "$1" "$tmp/st/comments.json" && echo yes || echo no; }
 
   local S="$tmp/repo/scripts/claim_issue.sh" H
-  H="$(hostname -s)"
+  H="$(_short_host)"
   echo "== claim_issue.sh --self-test =="
 
   _st_reset
@@ -193,6 +204,9 @@ c=json.load(open(f)); c.append({"body":"<!-- agent-claim -->\nagent: "+who,"crea
   _st_check "...and the winner still holds it" "HELD	rival@$H" "$(_st_out "$S" --status 5 | sed 's/ (.*//')"
   _st_reset
   _st_check "exit 1: an assign/label failure" 1 "$(ST_EDIT_FAIL=1 _st_run "$S" 5 feat/a)"
+  mkdir -p "$tmp/nohost" && printf '#!/usr/bin/env bash\nexit 0\n' > "$tmp/nohost/hostname" && chmod +x "$tmp/nohost/hostname"
+  _st_check "exit 1: no host name to build an agent id from" 1 "$(PATH="$tmp/nohost:$PATH" _st_run "$S" 5 feat/a)"
+  _st_check "...and it says why" yes "$(_st_contains "$(PATH="$tmp/nohost:$PATH" _st_err "$S" 5 feat/a)" "cannot determine the host name")"
   _st_check "...and the claim is withdrawn" yes "$(_st_has "withdraws: feat/a@$H")"
   _st_check "...so it is FREE" FREE "$(_st_out "$S" --status 5 | cut -f1)"
   _st_reset
@@ -482,7 +496,7 @@ if [[ "${1:-}" == "--release" ]]; then
   _check_branch "$branch"
   rforce=0
   case "${4:-}" in "") ;; --force) rforce=1 ;; *) die "unknown argument: ${4}" ;; esac
-  agent_id="${branch}@$(hostname -s)"
+  agent_id="${branch}@$(_short_host)"
   verdict="$(_read_verdict "$issue" "$agent_id")"
   status="${verdict%%$'\t'*}"
   holder="${verdict#*$'\t'}"
@@ -539,7 +553,7 @@ case "$scope" in *$'\n'*|*$'\r'*) die "--scope must be a single line" ;; esac
 
 # Agent identity: the branch is the most reliable discriminator we have, since
 # every agent gets its own worktree/branch by convention.
-agent_id="${branch}@$(hostname -s)"
+agent_id="${branch}@$(_short_host)"
 
 # --- 1. read existing claims BEFORE touching anything ---------------------
 _refuse_pr "$issue"
