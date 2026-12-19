@@ -16,6 +16,25 @@ from meshtop.position import Position
 from meshtop.sources.meshtastic import DeviceMetrics, NodeInfo, TextMessage, TraceRoute
 
 
+def get_local_node_id(iface: Any) -> str:
+    """Return the connected device's own node id (``!xxxxxxxx``) or ``""``."""
+    try:
+        num = getattr(getattr(iface, "localNode", None), "nodeNum", None) or getattr(
+            getattr(iface, "myInfo", None), "myNodeNum", None
+        )
+    except Exception:
+        return ""
+    return f"!{num:08x}" if num else ""
+
+
+def _obs_time(*candidates: Any) -> datetime:
+    """First positive epoch among candidates as aware UTC; epoch 0 (= unknown) otherwise."""
+    for c in candidates:
+        if isinstance(c, (int, float)) and c > 0:
+            return datetime.fromtimestamp(c, UTC)
+    return datetime.fromtimestamp(0, UTC)
+
+
 def fire_initial_nodes(
     iface: Any,
     on_position: Callable | None = None,
@@ -32,12 +51,10 @@ def fire_initial_nodes(
     """
     if on_my_node_id:
         try:
-            my_num = getattr(getattr(iface, "localNode", None), "nodeNum", None) or getattr(
-                getattr(iface, "myInfo", None), "myNodeNum", None
-            )
-            if my_num:
-                on_my_node_id(f"!{my_num:08x}")
-                logger.debug(f"[{source_tag}] local node id: !{my_num:08x}")
+            my_id = get_local_node_id(iface)
+            if my_id:
+                on_my_node_id(my_id)
+                logger.debug(f"[{source_tag}] local node id: {my_id}")
         except Exception as e:
             logger.debug(f"[{source_tag}] local node id error: {e}")
     nodes: dict = getattr(iface, "nodes", None) or {}
@@ -77,7 +94,10 @@ def fire_initial_nodes(
                             course=0.0,
                             fix=True,
                             sats=p.get("satsInView", 0),
-                            timestamp=datetime.now(UTC),
+                            # DB replay: keep the original observation time, never "now"
+                            timestamp=_obs_time(p.get("time"), node.get("lastHeard")),
+                            node_id=node.get("user", {}).get("id", node_id),
+                            source="mesh",
                         )
                     )
             if on_telemetry and "deviceMetrics" in node:
@@ -123,7 +143,7 @@ def decode_packet(
 
     try:
         if portnum == "POSITION_APP" and on_position:
-            _pos(decoded.get("position", {}), on_position, source_tag)
+            _pos(decoded.get("position", {}), packet, from_id, on_position, source_tag)
         elif portnum == "TELEMETRY_APP" and on_telemetry:
             _tel(decoded.get("telemetry", {}), on_telemetry)
         elif portnum == "NODEINFO_APP" and on_nodeinfo:
@@ -136,7 +156,7 @@ def decode_packet(
         logger.debug(f"[{source_tag}] decode error portnum={portnum}: {e}")
 
 
-def _pos(p: dict, cb: Callable, tag: str) -> None:
+def _pos(p: dict, packet: dict, from_id: str, cb: Callable, tag: str) -> None:
     lat_i = p.get("latitudeI", 0)
     lon_i = p.get("longitudeI", 0)
     if not lat_i and not lon_i:
@@ -149,9 +169,13 @@ def _pos(p: dict, cb: Callable, tag: str) -> None:
         course=float(p.get("groundTrack", 0)),
         fix=True,
         sats=p.get("satsInView", 0),
-        timestamp=datetime.now(UTC),
+        timestamp=_obs_time(p.get("time"), packet.get("rxTime")),
+        node_id=from_id,
+        source="mesh",
     )
-    logger.info(f"[{tag}] POS lat={pos.lat:.5f} lon={pos.lon:.5f} alt={pos.alt}m sats={pos.sats}")
+    logger.info(
+        f"[{tag}] POS {from_id} lat={pos.lat:.5f} lon={pos.lon:.5f} alt={pos.alt}m sats={pos.sats}"
+    )
     cb(pos)
 
 
