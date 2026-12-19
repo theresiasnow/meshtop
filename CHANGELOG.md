@@ -1,3 +1,9 @@
+## v0.8.6 (2026-12-19)
+
+### Fix
+
+- **claude**: make the main-commit guard deny one command, on the target repo's branch (#39)
+
 ## v0.8.5 (2026-12-19)
 
 ### Fix
