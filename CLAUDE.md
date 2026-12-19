@@ -2,7 +2,7 @@
 
 ## Product architecture
 
-Read [ARCHITECTURE.md](ARCHITECTURE.md) and [ROADMAP.md](ROADMAP.md) before changing inter-app boundaries, transport selection or runtime ownership. The shared architecture is linked there; it is the target design, not proof that future interfaces exist. Follow the existing implementation contracts until explicitly migrated.
+Read [AGENTS.md](AGENTS.md), then [ARCHITECTURE.md](ARCHITECTURE.md) and [ROADMAP.md](ROADMAP.md), before changing inter-app boundaries, transport selection or runtime ownership. The shared suite architecture lives in [radio-ops](https://github.com/theresiasnow/radio-ops/blob/main/ARCHITECTURE.md); it is the target design, not proof that future interfaces exist. Follow the existing implementation contracts until explicitly migrated.
 
 
 ## Project layout
