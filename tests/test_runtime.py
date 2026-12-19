@@ -850,7 +850,9 @@ def test_tui_hooks_drive_the_shared_runtime(tui_cwd, monkeypatch):
     factory = Factory(fail_times=1)
     patched = _patch_runtime(monkeypatch, factory)
     saved: list[tuple] = []
-    monkeypatch.setattr(cli, "save_config", lambda cfg, path: saved.append((cfg, path)))
+    monkeypatch.setattr(
+        cli, "save_config", lambda cfg, path: saved.append((cfg.model_copy(deep=True), path))
+    )
     reloads: list[int] = []
     seen: dict = {}
 
@@ -879,7 +881,9 @@ def test_tui_hooks_drive_the_shared_runtime(tui_cwd, monkeypatch):
     assert seen["second"] is None and factory.calls == 2
     assert seen["iface"] is factory.last._iface
     assert seen["local_id"] == LOCAL
-    assert len(saved) == 1 and saved[0][0] is patched.made[0].cfg and saved[0][1] == config
+    assert len(saved) == 1 and saved[0][1] == config
+    # the live connect (serial/COM9) is not written back: the file said "none"
+    assert saved[0][0].source.type == "none" and saved[0][0].source.port == "COM3"
     assert reloads == [1]
     assert seen["state_after_disconnect"] is ConnectionState.DISCONNECTED
     assert seen["iface_after"] is None
@@ -992,3 +996,57 @@ def test_tui_listener_forwards_every_event():
         "on_mqtt_status", "on_beacon_sent", "on_tnc_status", "on_js8call_status",
         "on_radio_status", "on_rigctld_connected",
     ]  # fmt: skip
+
+
+# ── #33: saving the config must not persist the live connection target ────────
+
+
+def test_persistable_keeps_edits_but_restores_the_files_connection_target():
+    from meshtop.config import ChannelConfig, Config
+
+    cfg = Config()
+    file_target = cli._connection_target(cfg)  # what the file said: none / COM3 / "" / ""
+    cfg.source.type = "ble"  # a flag or `ble on` set these at run time
+    cfg.source.port = "COM9"
+    cfg.source.ble.device = "AA:BB"
+    cfg.source.tcp.host = "10.0.0.5"
+    cfg.source.lora.channels["Friends"] = ChannelConfig(enabled=True)  # a real edit
+
+    out = cli._persistable(cfg, file_target)
+
+    assert cli._connection_target(out) == file_target
+    assert "Friends" in out.source.lora.channels  # edits are kept
+    assert out is not cfg and cfg.source.type == "ble"  # the live config is untouched
+
+
+def test_tui_save_channels_never_writes_the_live_connection_target(tui_cwd, monkeypatch):
+    from meshtop.config import ChannelConfig, load_config
+
+    factory = Factory()
+    patched = _patch_runtime(monkeypatch, factory)
+    config = _toml(tui_cwd, "serial")  # the file says: serial
+    seen: dict = {}
+
+    def script(app) -> None:
+        rt = patched.made[0]
+        _wait_for(lambda: rt.state is ConnectionState.CONNECTED, "startup connect")
+        assert app._on_connect("ble", "AA:BB") is None  # `ble on`
+        rt.cfg.source.lora.channels["Friends"] = ChannelConfig(enabled=True)
+        app._save_channels()
+        seen["after_ble_on"] = load_config(config).source
+        app._on_disconnect()  # `ble off` sets the live type to "none"
+        app._save_channels()
+        seen["after_ble_off"] = load_config(config).source
+        seen["live_type"] = rt.cfg.source.type
+
+    _install_fake_tui(monkeypatch, script)
+    # --source tcp is a run-time override too: it must not be written either
+    result = CliRunner().invoke(cli.app, ["--config", str(config), "--source", "tcp"])
+    assert result.exception is None and result.exit_code == 0, result.output
+
+    assert seen["live_type"] == "none"  # the runtime really did change it
+    for key in ("after_ble_on", "after_ble_off"):
+        src = seen[key]
+        assert src.type == "serial", key  # the file's value, not tcp / ble / none
+        assert src.ble.device == "" and src.tcp.host == ""
+        assert "Friends" in src.lora.channels, key  # the channel edit was saved

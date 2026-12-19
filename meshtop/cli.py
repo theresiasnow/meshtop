@@ -109,6 +109,28 @@ _OPT_NOTUI = typer.Option(False, "--no-tui", help="Plain console output (no TUI)
 _OPT_DEBUG = typer.Option(False, "--debug", help="Enable debug logging")
 
 
+def _connection_target(cfg) -> dict:
+    """The fields that say *what to connect to*: set by CLI flags and the TUI at run time, so
+    they must not leak into the saved config file."""
+    return {
+        "type": cfg.source.type,
+        "port": cfg.source.port,
+        "ble": cfg.source.ble.device,
+        "tcp": cfg.source.tcp.host,
+    }
+
+
+def _persistable(cfg, file_target: dict):
+    """A copy of ``cfg`` safe to write back: edits (channels, ...) kept, connection target as
+    it was in the file (not what a ``--source`` flag or a TUI ``ble on`` / ``ble off`` set)."""
+    out = cfg.model_copy(deep=True)
+    out.source.type = file_target["type"]
+    out.source.port = file_target["port"]
+    out.source.ble.device = file_target["ble"]
+    out.source.tcp.host = file_target["tcp"]
+    return out
+
+
 @app.command()
 def main(
     config: Path = _OPT_CONFIG,
@@ -121,6 +143,7 @@ def main(
     tui = not no_tui
 
     cfg = load_config(config)
+    file_target = _connection_target(cfg)  # before CLI overrides: what the file says
 
     if tui:
         logger.remove()
@@ -139,7 +162,7 @@ def main(
 
     runtime = Runtime(cfg)
     try:
-        return _run_tui(runtime, cfg, config) if tui else _run_console(runtime, cfg)
+        return _run_tui(runtime, cfg, config, file_target) if tui else _run_console(runtime, cfg)
     finally:
         runtime.stop()
 
@@ -180,7 +203,7 @@ def _run_console(runtime: Runtime, cfg) -> None:
     console.print("\n[bold]Shutting down...[/]")
 
 
-def _run_tui(runtime: Runtime, cfg, config: Path) -> None:
+def _run_tui(runtime: Runtime, cfg, config: Path, file_target: dict) -> None:
     from meshtop.tui import MeshtopApp
 
     tui_app = MeshtopApp(
@@ -203,7 +226,7 @@ def _run_tui(runtime: Runtime, cfg, config: Path) -> None:
     tui_app._get_iface = runtime.iface  # type: ignore[attr-defined]
 
     def _save_channels() -> None:
-        save_config(cfg, config)
+        save_config(_persistable(cfg, file_target), config)
         runtime.reload_channels()
 
     tui_app._save_channels = _save_channels  # type: ignore[attr-defined]
