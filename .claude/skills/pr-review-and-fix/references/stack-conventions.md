@@ -18,6 +18,10 @@ their assigned file; implementation agents (`implement-and-ship`) own the files 
 - **Data contract:** `meshtop/position.py` (`Position` carries `node_id`, `source`, observation
   `timestamp`). Do not add a field without updating every constructor in `sources/`. Sources and
   sinks do not import each other.
+- **Product boundaries:** meshtop is an independent TUI and runtime, not a RigTop plugin: never
+  import `rigtop` or `aprsd`. Another service is reached only through an explicitly configured
+  HTTP/SSE client adapter, and APRS stays in APRSd: add no new APRS implementation (radio-ops
+  [ARCHITECTURE.md](https://github.com/theresiasnow/radio-ops/blob/main/ARCHITECTURE.md)).
 - **Addresses:** validate mesh node ids and callsigns with `config.normalize_address`; never
   forward to a sender-supplied destination.
 - **Sockets / threads:** new listeners go through `sinks/_net.listen_socket`; every `start()`
