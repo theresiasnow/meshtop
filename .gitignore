@@ -28,4 +28,7 @@ test_*.py
 !.claude/skills/implement-and-ship
 .claude/skills/implement-and-ship/*
 !.claude/skills/implement-and-ship/references
+!.claude/skills/github-issues
+.claude/skills/github-issues/*
+!.claude/skills/github-issues/references
 err.txt
