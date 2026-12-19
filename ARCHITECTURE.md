@@ -1,6 +1,6 @@
 # MeshTop architecture
 
-Canonical cross-product architecture: [Radio suite architecture](https://github.com/theresiasnow/rigtop/blob/main/docs/architecture.md). [Roadmap](ROADMAP.md).
+Shared suite documents live in [radio-ops](https://github.com/theresiasnow/radio-ops/blob/main/README.md): [architecture](https://github.com/theresiasnow/radio-ops/blob/main/ARCHITECTURE.md) · [contracts](https://github.com/theresiasnow/radio-ops/blob/main/integration/CONTRACTS.md) · [suite roadmap](https://github.com/theresiasnow/radio-ops/blob/main/ROADMAP.md). This file covers MeshTop only. [Roadmap](ROADMAP.md).
 
 MeshTop Runtime owns device connection lifecycle and mesh transport adapters, nodes, telemetry and native message delivery state. Views and planned local API consume runtime events, never manage device connections themselves. Namespace identities by transport. Preserve remote node positions and observation timestamps; optional explicit trusted local fix sharing must never leak remote coordinates into own-position providers.
 

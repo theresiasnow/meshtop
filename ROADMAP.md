@@ -1,6 +1,6 @@
 # MeshTop roadmap
 
-Shared direction: [Radio suite roadmap](https://github.com/theresiasnow/rigtop/blob/main/ROADMAP.md) · [Integration epic](https://github.com/theresiasnow/rigtop/issues/43).
+Shared direction: [architecture](https://github.com/theresiasnow/radio-ops/blob/main/ARCHITECTURE.md) · [contracts](https://github.com/theresiasnow/radio-ops/blob/main/integration/CONTRACTS.md) · [suite roadmap](https://github.com/theresiasnow/radio-ops/blob/main/ROADMAP.md) · [Integration epic](https://github.com/theresiasnow/rigtop/issues/43).
 
 **Purpose:** offline-first mesh node management, direct communications, telemetry and local history. MeshTop owns mesh connections and protocol-specific state; APRSd owns APRS.
 
