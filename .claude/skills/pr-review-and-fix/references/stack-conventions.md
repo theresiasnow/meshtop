@@ -1,7 +1,7 @@
 # meshtop — stack conventions for fix agents
 
-Python 3.14, managed with `uv`. Touch only your assigned file. These are the repo's rules; read
-`CLAUDE.md` for the rest.
+Python 3.14, managed with `uv`. Read `CLAUDE.md` for the rest. Review **fix agents** touch only
+their assigned file; implementation agents (`implement-and-ship`) own the files in their task.
 
 - **Style:** `ruff`, line length 100, rule set in `pyproject.toml` (E, F, W, I, UP, B, SIM, RUF,
   PTH, PIE, TRY, G, C4, PERF). `ruff format` is enforced by CI on `meshtop/`. Python 3.14
@@ -25,6 +25,7 @@ Python 3.14, managed with `uv`. Touch only your assigned file. These are the rep
 - **Tests:** `tests/`, fakes only — nothing may transmit, touch hardware or use the network
   beyond `127.0.0.1`. New files named `test_*.py` are git-ignored: stage with `git add -f`.
   Must pass on Linux and Windows.
-- **Do not hand-edit** `CHANGELOG.md`, the `version` in `pyproject.toml` or `uv.lock`
-  (the Release workflow's `cz bump` owns them).
+- **Do not hand-edit** `CHANGELOG.md` or the `version` in `pyproject.toml` (the Release
+  workflow's `cz bump` owns them). `uv.lock` is regenerated, never hand-edited: only the
+  dependency task runs `uv lock` / `uv add`; everyone else restores an incidental rewrite.
 - **Commit messages:** Conventional Commits, checked by `cz check` in CI.

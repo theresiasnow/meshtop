@@ -14,5 +14,6 @@ Paste into the PR body's `## Test plan`:
 ```
 
 Notes: there is no coverage, mypy or pylint gate, so none of them belongs on the list. Drop the
-hardware line for a change that cannot affect a device, TNC or transmission path. CI itself is
-the last box (`- [ ] CI green`) in the PR template.
+hardware line for a change that cannot affect a device, TNC or transmission path. The repo's
+`.github/PULL_REQUEST_TEMPLATE.md` has its own `## Testing` checklist (config validators, sinks as
+background threads); keep both in the body, and `- [ ] CI green` stays the last item.

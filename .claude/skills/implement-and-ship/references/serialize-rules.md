@@ -4,7 +4,8 @@ Task classes that must **never** be dispatched to parallel agents in this repo. 
 touching the same file" is already in the shared body.
 
 - **Dependency and version files.** `pyproject.toml`, `uv.lock`, `CHANGELOG.md`. The Release
-  workflow (`cz bump`) owns `version` and the changelog on `main`; agents must not edit them.
+  workflow (`cz bump`) owns `version` and the changelog on `main` (a bump also rewrites
+  `uv.lock`'s package version); agents must not edit them.
   Dependency changes (and the resulting lock) are one owner. `uv run` may rewrite `uv.lock`
   locally: restore it unless the task is about dependencies.
 - **The data contract.** `meshtop/position.py` (and `TextMessage` / `NodeInfo` in

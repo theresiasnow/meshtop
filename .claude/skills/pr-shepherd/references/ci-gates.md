@@ -9,7 +9,7 @@ The checks that run on PRs in this project. Most live in the single `CI` workflo
 | Lint | `uv run ruff check meshtop/` and `uv run ruff format --check meshtop/` |
 | Smoke test (matrix) | `uv sync`, an import smoke test, and `uv run meshtop --help` |
 | Tests (matrix) | `uv run pytest tests/ -v --tb=short` |
-| Build wheel | packaging build |
+| Build wheel | packaging build. **Main-only**: it shows `skipping` on every PR; do not wait for it |
 | CodeQL | security/quality analysis — **non-blocking and not seen on recent PRs** (see notes) |
 | Copilot review | advisory AI review; skips on draft PRs and non-`main` bases |
 
@@ -37,6 +37,8 @@ Notes:
 - **No draft gate.** CI runs on every push to `main`, `feat/**`, `fix/**`, `refactor/**`,
   `chore/**` and `docs/**`, and again on the PR; there is no required check that fails on a
   draft. Opening the PR as a draft does not save a CI run, it only delays the Copilot review.
-- **Release is automatic after merge.** Every push to `main` runs the Release workflow
-  (`cz bump`), which adds a `bump:` commit, updates `CHANGELOG.md` and `pyproject.toml` and
-  publishes. Pull `main` after a merge; do not hand-edit the version or changelog.
+- **Release is automatic after a releasable merge.** A push to `main` runs the Release workflow
+  (`cz bump`). When the merged commits are releasable (`feat`/`fix`/`perf`/`refactor`...) it adds
+  a `bump:` commit that updates `CHANGELOG.md`, `pyproject.toml` and `uv.lock`, then publishes;
+  for `ci`/`docs`/`chore`/`test`-only history `cz bump` exits 21 and nothing is released. Pull
+  `main` after a merge; do not hand-edit the version or changelog.
