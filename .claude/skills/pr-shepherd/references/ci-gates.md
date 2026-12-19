@@ -10,7 +10,7 @@ The checks that run on PRs in this project. Most live in the single `CI` workflo
 | Smoke test (matrix) | `uv sync`, an import smoke test, and `uv run meshtop --help` |
 | Tests (matrix) | `uv run pytest tests/ -v --tb=short` |
 | Build wheel | packaging build |
-| CodeQL | security/quality analysis — **does run on PRs**, a real gate |
+| CodeQL | security/quality analysis — **non-blocking and not seen on recent PRs** (see notes) |
 | Copilot review | advisory AI review; skips on draft PRs and non-`main` bases |
 
 Notes:
@@ -23,4 +23,20 @@ Notes:
   not mean your commit messages pass; the check first appears when the PR opens.
 - **Copilot review is advisory** — it does not block merge. Read it, but a red or
   missing Copilot check is not a reason to hold the PR.
-- CodeQL also runs on a Monday cron, but the PR run is the one that gates here.
+- **CodeQL is not a gate here.** The job is `continue-on-error: true` and needs "Code scanning"
+  enabled in repo settings. No CodeQL check appeared on PRs #26-#28; its recent runs are the
+  Monday cron. Do not wait for it, and do not read a green as "scanned".
+
+## What does not exist (do not look for it)
+
+- **No branch protection and no required status checks on `main`** (`gh api
+  repos/theresiasnow/meshtop/branches/main/protection` returns 404). The only ruleset
+  (`default`, blocks deletion and non-fast-forward on the default branch) has
+  `enforcement: disabled`. Nothing mechanically stops a merge, so "never merge with red
+  checks" is a rule you apply, not one GitHub enforces.
+- **No draft gate.** CI runs on every push to `main`, `feat/**`, `fix/**`, `refactor/**`,
+  `chore/**` and `docs/**`, and again on the PR; there is no required check that fails on a
+  draft. Opening the PR as a draft does not save a CI run, it only delays the Copilot review.
+- **Release is automatic after merge.** Every push to `main` runs the Release workflow
+  (`cz bump`), which adds a `bump:` commit, updates `CHANGELOG.md` and `pyproject.toml` and
+  publishes. Pull `main` after a merge; do not hand-edit the version or changelog.
