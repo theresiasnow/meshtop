@@ -1,3 +1,9 @@
+## v0.8.2 (2026-12-19)
+
+### Fix
+
+- **network**: opt-in MQTT observer, loopback listeners, quieter logs (#28)
+
 ## v0.8.1 (2026-12-19)
 
 ### Fix
