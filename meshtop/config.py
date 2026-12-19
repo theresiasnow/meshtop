@@ -4,7 +4,7 @@ import tomllib
 from pathlib import Path
 from typing import Literal
 
-from pydantic import BaseModel, field_validator
+from pydantic import BaseModel, Field, field_validator
 
 # Meshtastic uses a 1-byte shorthand PSK "AQ==" (0x01) for the primary channel.
 # The firmware expands this to the well-known 128-bit default key below.
@@ -101,6 +101,10 @@ class SourceConfig(BaseModel):
     lora: LoraSourceConfig = LoraSourceConfig()
     ble: BleSourceConfig = BleSourceConfig()
     tcp: TcpSourceConfig = TcpSourceConfig()
+    # Connection lifecycle (applies to the configured/startup connect and auto-reconnect)
+    connect_attempts: int = Field(default=3, ge=1, le=20)  # bounded: total tries per connect
+    retry_delay: float = Field(default=2.0, ge=0.0, le=300.0)  # seconds between tries
+    auto_reconnect: bool = False  # re-run the bounded connect after the link drops
 
 
 class NmeaServerConfig(BaseModel):

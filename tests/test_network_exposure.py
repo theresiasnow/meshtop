@@ -6,7 +6,6 @@ from types import SimpleNamespace
 import pytest
 from loguru import logger
 
-from meshtop.cli import start_mqtt_observer
 from meshtop.config import (
     Config,
     GpsdConfig,
@@ -15,6 +14,7 @@ from meshtop.config import (
     NmeaServerConfig,
     RigtopConfig,
 )
+from meshtop.runtime import start_mqtt_observer
 from meshtop.sinks._net import is_loopback
 from meshtop.sinks.gpsd import GpsdSink
 from meshtop.sinks.nmea_server import NmeaServer
