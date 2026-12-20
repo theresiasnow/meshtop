@@ -887,6 +887,8 @@ class MeshtopApp(App[None]):
         self._on_connect: Callable[[str, str], str | None] | None = None
         self._on_disconnect: Callable[[], None] | None = None
         self._get_iface: Callable | None = None  # returns live BLE/serial iface or None
+        # Runtime.send_mesh_text: sends over the live link and tracks delivery (set by cli)
+        self._send_mesh: Callable | None = None
         self._save_channels: Callable | None = None  # saves channel cfg and reloads sources
         self._last_msg_dest: str = ""  # last resolved msg destination for ! shortcut
         self._bat_warned: dict[str, float] = {}  # node_id -> monotonic time of last low-bat notify
@@ -1302,6 +1304,11 @@ class MeshtopApp(App[None]):
 
         def _send() -> None:
             try:
+                if iface is not None and self._send_mesh is not None:
+                    # Live link: go through the runtime so the message is tracked (and visible to
+                    # the local API). The operator may broadcast; the API never can.
+                    self._send_mesh(dest, text, channel_index, allow_broadcast=True)
+                    return
                 from meshtop.mesh_sender import send_text
 
                 send_text(

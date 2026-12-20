@@ -12,6 +12,48 @@ LOCAL = "!aaaaaaaa"
 OTHER = "!bbbbbbbb"
 
 
+class FakeMeshInterface(SimpleNamespace):
+    """The part of a meshtastic interface MeshTop uses: node DB, sendData and its callbacks.
+
+    Mirrors the library's rule that a plain routing ACK reaches ``onResponse`` only when the
+    caller passed ``onResponseAckPermitted=True`` (a NAK always does)."""
+
+    def __init__(self, **kw):
+        super().__init__(sent=[], _handlers={}, _next_id=1000, fail_with=None, **kw)
+
+    def sendData(self, data, destinationId="^all", portNum=None, wantAck=False, **kw):
+        if self.fail_with is not None:
+            raise self.fail_with
+        packet = SimpleNamespace(id=self._next_id)
+        self._next_id += 1
+        self.sent.append(
+            SimpleNamespace(
+                id=packet.id, data=data, dest=destinationId, wantAck=wantAck, port=portNum, **kw
+            )
+        )
+        if kw.get("onResponse"):
+            self._handlers[packet.id] = (kw["onResponse"], kw.get("onResponseAckPermitted", False))
+        return packet
+
+    def respond(self, packet_id, *, frm, reason="NONE"):
+        """Deliver a routing response for ``packet_id`` as the library would."""
+        callback, ack_ok = self._handlers[packet_id]
+        if reason == "NONE" and not ack_ok:
+            return False
+        del self._handlers[packet_id]
+        callback(
+            {
+                "from": frm,
+                "decoded": {
+                    "portnum": "ROUTING_APP",
+                    "requestId": packet_id,
+                    "routing": {"errorReason": reason},
+                },
+            }
+        )
+        return True
+
+
 class FakeSource:
     """Stands in for Serial/BLE/TCP: records its callbacks so tests can inject events."""
 
@@ -23,7 +65,7 @@ class FakeSource:
         self.entered: threading.Event | None = None  # set when start() is reached (blocking)
         self.gate: threading.Event | None = None  # start() blocks until this is set
         now = int(datetime.now(UTC).timestamp())
-        self._iface = SimpleNamespace(
+        self._iface = FakeMeshInterface(
             localNode=SimpleNamespace(nodeNum=0xAAAAAAAA),
             nodes={
                 LOCAL: {

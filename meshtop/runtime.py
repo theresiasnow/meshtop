@@ -12,6 +12,7 @@ sources / the opted-in observer, and the primary source connects only on ``conne
 from __future__ import annotations
 
 import queue
+import re
 import threading
 import time
 from collections.abc import Callable
@@ -58,6 +59,21 @@ def friendly_error(exc: Exception) -> str:
     if "timeout" in lmsg:
         return "Connection timed out. Is the device powered on and in range?"
     return f"{type(exc).__name__}: {msg}"
+
+
+ACK_TIMEOUT_S = 120.0  # no acknowledgement this long after sending: the message is "expired"
+MAX_TEXT_BYTES = 200
+_NODE_ID = re.compile(r"^![0-9a-f]{8}$")
+_BROADCAST_ID = "!ffffffff"
+
+
+class MeshSendError(Exception):
+    """A mesh send was refused or failed. ``code`` is stable; ``record`` is the failed message
+    when one was recorded."""
+
+    def __init__(self, code: str, message: str, record: Any = None) -> None:
+        super().__init__(message)
+        self.code, self.record = code, record
 
 
 def _app_version() -> str:
@@ -198,6 +214,8 @@ class Runtime:
         self.mesh = MeshState()
         self.add_listener(self.mesh)
 
+        self._send_lock = threading.Lock()  # serialises sends and hands each its packet id
+        self._ack_timers: set[threading.Timer] = set()
         self._connect_lock = threading.Lock()
         self._state_lock = threading.Lock()
         self._state = ConnectionState.IDLE
@@ -616,6 +634,10 @@ class Runtime:
             self._safe_stop(sink)
         if self.api_server:
             self._safe_stop(self.api_server)
+        for timer in list(self._ack_timers):
+            timer.cancel()
+            timer.join(timeout=1)
+        self._ack_timers.clear()
         for t in self._threads:
             if t is not threading.current_thread():
                 t.join(timeout=5)
@@ -623,6 +645,118 @@ class Runtime:
         if alive:
             logger.warning(f"worker threads still running after stop: {alive}")
         self._set_state(ConnectionState.DISCONNECTED, "stopped")
+
+    # ------------------------------------------------------------------ sending
+
+    def send_mesh_text(
+        self,
+        dest: str,
+        text: str,
+        channel_index: int = 0,
+        *,
+        allow_broadcast: bool = False,
+        ack_timeout: float = ACK_TIMEOUT_S,
+    ):
+        """Send one text message over the live device link and track its delivery.
+
+        Only the live interface is used: with the link down this refuses, it never opens another
+        connection. ``dest`` must be one node (``!`` + 8 lowercase hex digits); the broadcast
+        address is refused, and ``^all`` only when the caller (the operator at the keyboard) says
+        ``allow_broadcast``. Returns the recorded ``MessageRecord`` (state ``queued_to_radio``:
+        written to the device, not proof it went on air). Raises :class:`MeshSendError`.
+        """
+        from meshtop.textutil import strip_controls
+
+        text = strip_controls(text)
+        broadcast = dest == "^all"
+        if broadcast and not allow_broadcast:
+            raise MeshSendError("invalid_destination", "broadcast is not allowed")
+        if not broadcast:
+            if not _NODE_ID.match(dest) or dest == _BROADCAST_ID:
+                raise MeshSendError("invalid_destination", "dest must be one node: !xxxxxxxx")
+            if dest == self.mesh.local_node_id:
+                raise MeshSendError("invalid_destination", "dest is this station's own node")
+        if not 0 <= channel_index <= 7:
+            raise MeshSendError("invalid_channel", "channel_index must be 0-7")
+        size = len(text.encode("utf-8"))
+        if not 1 <= size <= MAX_TEXT_BYTES or "\x00" in text:
+            raise MeshSendError("invalid_text", f"text must be 1-{MAX_TEXT_BYTES} bytes")
+
+        with self._send_lock:
+            iface = self.iface()
+            if iface is None:
+                raise MeshSendError("transport_unavailable", "the mesh link is down")
+            box: dict[str, str] = {}
+            try:
+                from meshtastic import portnums_pb2
+
+                # sendData, not sendText: only sendData can ask for plain ACKs to reach the callback
+                packet = iface.sendData(
+                    text.encode("utf-8"),
+                    destinationId=dest,
+                    portNum=portnums_pb2.PortNum.TEXT_MESSAGE_APP,
+                    wantAck=True,
+                    onResponse=lambda p: self._on_mesh_response(box, p),
+                    onResponseAckPermitted=True,
+                    channelIndex=channel_index,
+                )
+            except Exception as exc:
+                failed = self.mesh.add_outbound(
+                    dest=dest,
+                    text=text,
+                    channel_index=channel_index,
+                    state="failed",
+                    detail=type(exc).__name__,
+                )
+                raise MeshSendError("transmit_failed", f"send failed: {exc}", failed) from exc
+            rec = self.mesh.add_outbound(
+                dest=dest,
+                text=text,
+                channel_index=channel_index,
+                state="queued_to_radio",
+                native_id=str(getattr(packet, "id", "") or ""),
+            )
+            box["id"] = rec.id  # a response that raced us waits on _send_lock, then finds it
+            self._arm_ack_timer(rec.id, ack_timeout)
+        return rec
+
+    def _on_mesh_response(self, box: dict[str, str], p: dict) -> None:
+        """Map a routing response to a delivery state. Runs on the device reader thread."""
+        decoded = p.get("decoded") or {}
+        routing = decoded.get("routing")
+        if decoded.get("portnum") != "ROUTING_APP" and routing is None:
+            return  # a data reply, not an acknowledgement
+        if not self._send_lock.acquire(timeout=5):
+            return
+        try:
+            msg_id = box.get("id")
+        finally:
+            self._send_lock.release()
+        if msg_id is None:
+            return
+        reason = (routing or {}).get("errorReason", "NONE")
+        if reason != "NONE":
+            self.mesh.set_message_state(msg_id, "failed", str(reason))
+            return
+        local = self.mesh.local_node_id
+        sender = p.get("from")
+        # An ACK from our own node is the implicit one (a neighbour was heard rebroadcasting it):
+        # the message is on its way, not confirmed. Only the destination's own ACK is "acked", and
+        # if we cannot tell who sent it we do not claim delivery.
+        if local and isinstance(sender, int) and sender != int(local[1:], 16):
+            self.mesh.set_message_state(msg_id, "acked")
+        else:
+            self.mesh.set_message_state(msg_id, "relayed")
+
+    def _arm_ack_timer(self, msg_id: str, timeout: float) -> None:
+        def fire() -> None:
+            self._ack_timers.discard(timer)
+            self.mesh.set_message_state(msg_id, "expired")
+
+        timer = threading.Timer(timeout, fire)
+        timer.daemon = True
+        self._ack_timers.add(timer)
+        timer.start()
 
     def reload_channels(self) -> None:
         for src in (self._source, self._observer):

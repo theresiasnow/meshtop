@@ -416,7 +416,7 @@ class ApiServer:
                 return {"node": node}
             key = "telemetry" if ev.type == "telemetry.updated" else "position"
             return {"node_id": node["id"], key: node[key]}
-        if ev.type == "message.created":
+        if ev.type in ("message.created", "message.updated"):
             rec = self.state.message(ev.data["message_id"])
             return None if rec is None else {"message": schema.message_json(rec)}
         if ev.type == "transport.changed":

@@ -132,6 +132,13 @@ class MessageRecord:
     via_mqtt: bool
     native_id: str = ""
     rev: int = 0
+    updated: datetime | None = None
+    channel_index: int | None = None
+    detail: str = ""  # why a message failed (e.g. a routing error name)
+
+
+# Outbound delivery: a state only moves forward. Only "acked" means the destination confirmed it.
+_RANK = {"queued_to_radio": 0, "relayed": 1, "acked": 2, "failed": 2, "expired": 2}
 
 
 @dataclass(frozen=True)
@@ -322,15 +329,65 @@ class MeshState(Listener):
                 native_id=m.msg_id,
             )
             rec.rev = self.events.publish("message.created", {"message_id": rec.id}).id
-            self._messages[rec.id] = rec
-            if m.msg_id:
-                self._by_native[key] = rec.id
-            while len(self._messages) > self._max_messages:
-                _, old = self._messages.popitem(last=False)
-                if old.native_id:
-                    self._by_native.pop((old.peer, old.native_id), None)
+            self._store_message(rec)
+
+    def add_outbound(
+        self,
+        *,
+        dest: str,
+        text: str,
+        channel_index: int,
+        state: str,
+        native_id: str = "",
+        detail: str = "",
+    ) -> MessageRecord:
+        """Record a message this station sent (or tried to). ``state`` is a delivery state."""
+        now = datetime.now(UTC)
+        with self._lock:
+            rec = MessageRecord(
+                id=str(uuid.uuid7()),
+                direction="out",
+                state=state,
+                peer=dest,
+                to_id=dest,
+                text=text,
+                channel="",
+                timestamp=now,
+                timestamp_known=True,
+                source_type="mesh",
+                via_mqtt=False,
+                native_id=native_id,
+                updated=now,
+                channel_index=channel_index,
+                detail=detail,
+            )
+            rec.rev = self.events.publish("message.created", {"message_id": rec.id}).id
+            self._store_message(rec)
+            return dataclasses.replace(rec)
+
+    def set_message_state(self, message_id: str, state: str, detail: str = "") -> bool:
+        """Advance an outbound message's delivery state; False when it would not move forward."""
+        with self._lock:
+            rec = self._messages.get(message_id)
+            if rec is None or rec.direction != "out":
+                return False
+            if _RANK.get(state, -1) <= _RANK.get(rec.state, 2):
+                return False
+            rec.state, rec.detail = state, detail
+            rec.updated = datetime.now(UTC)
+            rec.rev = self.events.publish("message.updated", {"message_id": rec.id}).id
+            return True
 
     # ------------------------------------------------------------------ internals
+
+    def _store_message(self, rec: MessageRecord) -> None:
+        self._messages[rec.id] = rec
+        if rec.direction == "in" and rec.native_id:
+            self._by_native[(rec.peer, rec.native_id)] = rec.id
+        while len(self._messages) > self._max_messages:
+            _, old = self._messages.popitem(last=False)
+            if old.direction == "in" and old.native_id:
+                self._by_native.pop((old.peer, old.native_id), None)
 
     @staticmethod
     def _kind(node_id: str, source: str, local_id: str) -> str:
