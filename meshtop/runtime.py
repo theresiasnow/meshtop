@@ -244,7 +244,7 @@ class Runtime:
             senders["aprs"] = self.tnc_src
         self.aprsd_sender = None
         if cfg.aprsd.enabled:  # construction never touches the network
-            from meshtop.aprsd import AprsdSender
+            from meshtop.sources.aprsd_api import AprsdSender
 
             self.aprsd_sender = AprsdSender(cfg.aprsd)
             senders["aprs"] = self.aprsd_sender

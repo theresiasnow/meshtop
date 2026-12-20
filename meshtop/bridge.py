@@ -19,7 +19,7 @@ from collections import OrderedDict, deque
 from collections.abc import Callable
 from dataclasses import dataclass
 from enum import StrEnum
-from typing import Any, Protocol
+from typing import Any, Protocol, runtime_checkable
 
 from loguru import logger
 
@@ -43,12 +43,17 @@ class Origin:
     network: str  # the route's source transport ("mesh", "aprs", ...)
     id: str  # sender on that transport
     message_id: str  # the source protocol's message id ("" when it has none)
+    delivery_id: int = 0  # this bridge's own id for the forward; stable across its retries
 
 
+@runtime_checkable
 class ForwardingSender(Protocol):
-    """Optional richer sender: gets the origin so a retry can be made idempotent."""
+    """Optional richer sender: gets the origin so a retry can be made idempotent.
 
-    def send_forwarded(self, dest: str, text: str, origin: Origin) -> None: ...
+    Returns the remote network's own id for the message ("" when it has none).
+    """
+
+    def send_forwarded(self, dest: str, text: str, origin: Origin) -> str: ...
 
 
 class DeliveryState(StrEnum):
@@ -68,6 +73,7 @@ class Delivery:
     state: DeliveryState = DeliveryState.QUEUED
     attempts: int = 0
     error: str = ""
+    remote_id: str = ""  # the target network's id for the message, when its sender reports one
 
 
 def _digest(text: str) -> str:
@@ -224,16 +230,19 @@ class MessageBridge:
             sender = self._senders.get(target)
             if sender is None:
                 raise ConnectionError(f"no {target} adapter configured")
-            forward = getattr(sender, "send_forwarded", None)
-            if forward is not None:
-                forward(
-                    d.route.to_id,
-                    d.body,
-                    Origin(network=d.route.source, id=d.origin_id, message_id=d.msg_id),
+            if isinstance(sender, ForwardingSender):
+                origin = Origin(
+                    network=d.route.source,
+                    id=d.origin_id,
+                    message_id=d.msg_id,
+                    delivery_id=d.id,
                 )
+                d.remote_id = sender.send_forwarded(d.route.to_id, d.body, origin) or ""
             else:
                 sender.send_message(d.route.to_id, d.body)
         except Exception as e:
+            if getattr(e, "permanent", False):
+                d.attempts = self._cfg.max_attempts  # retrying cannot succeed
             d.state = DeliveryState.FAILED
             d.error = str(e)
             logger.warning(

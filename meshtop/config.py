@@ -1,5 +1,4 @@
 import base64
-import ipaddress
 import re
 import tomllib
 from pathlib import Path
@@ -7,6 +6,8 @@ from typing import Literal
 from urllib.parse import urlsplit
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+
+from meshtop.netutil import is_loopback_ip
 
 # Meshtastic uses a 1-byte shorthand PSK "AQ==" (0x01) for the primary channel.
 # The firmware expands this to the well-known 128-bit default key below.
@@ -163,7 +164,11 @@ class TncSourceConfig(BaseModel):
 
 
 def is_loopback_http_url(url: str) -> bool:
-    """True for a plain ``http://`` URL whose host is loopback (no userinfo, no remote name)."""
+    """True for a plain ``http://`` URL whose host is a loopback IP literal.
+
+    A name such as ``localhost`` is refused: the OS resolver, not meshtop, would decide where the
+    token goes, and APRSd rejects a ``Host`` that is not its bound address.
+    """
     try:
         parts = urlsplit(url)
         host = parts.hostname
@@ -172,27 +177,28 @@ def is_loopback_http_url(url: str) -> bool:
         return False
     if parts.scheme != "http" or not host or parts.username or parts.password:
         return False
-    if host == "localhost":
-        return True
-    try:
-        return ipaddress.ip_address(host).is_loopback
-    except ValueError:
+    if parts.path not in ("", "/") or parts.query or parts.fragment:
         return False
+    return is_loopback_ip(host)
 
 
 class AprsdConfig(BaseModel):
     """Messaging adapter for the standalone APRSd service (local HTTP API, v1).
 
     Opt-in and explicit: nothing is sent unless ``enabled``, a ``route`` is chosen (there is no
-    default and no fallback to the other route) and a bridge route targets ``aprs``. The API
-    needs a bearer token, read from ``token_file``. The URL must be loopback.
+    default and no fallback to the other route), the operator acknowledges that forwarded text
+    becomes public, and a bridge route targets ``aprs``. The API needs a bearer token, read from
+    ``token_file``. The URL must be a plain ``http://`` loopback IP literal.
     """
 
     enabled: bool = False
     url: str = "http://127.0.0.1:8745"
     token_file: str = ""  # path to APRSd's token file; the token itself is never in this config
     route: Literal["aprs-is", "rf"] | None = None  # required when enabled
-    timeout: float = Field(default=5.0, gt=0, le=30)  # seconds, per request
+    # Everything the bridge forwards is a mesh DM; on "rf" it goes out in the clear and on
+    # "aprs-is" it is published and archived online. Must be set to say you accept that.
+    acknowledge_public: bool = False
+    timeout: float = Field(default=5.0, gt=0, le=30)  # seconds, total per request
 
     @model_validator(mode="after")
     def _check_enabled(self) -> AprsdConfig:
@@ -200,14 +206,27 @@ class AprsdConfig(BaseModel):
             return self
         if not is_loopback_http_url(self.url):
             raise ValueError(
-                f"[aprsd] url {self.url!r} must be a plain http:// loopback URL "
-                "(127.0.0.1, [::1] or localhost)"
+                f"[aprsd] url {self.url!r} must be a plain http:// loopback IP URL "
+                "(http://127.0.0.1:PORT or http://[::1]:PORT)"
             )
         if self.route is None:
             raise ValueError("[aprsd] route is required ('aprs-is' or 'rf'): there is no default")
         if not self.token_file.strip():
             raise ValueError("[aprsd] token_file is required: every APRSd request is authenticated")
+        if not self.acknowledge_public:
+            raise ValueError(
+                "[aprsd] acknowledge_public = true is required: a forwarded mesh message is sent "
+                "in the clear on the air (rf) or published and archived online (aprs-is)"
+            )
         return self
+
+    @property
+    def host(self) -> str:
+        return urlsplit(self.url).hostname or ""
+
+    @property
+    def port(self) -> int:
+        return urlsplit(self.url).port or 80
 
 
 class Js8CallSourceConfig(BaseModel):
@@ -303,7 +322,10 @@ class Config(BaseModel):
     def _one_aprs_transport(self) -> Config:
         # Both would answer for the "aprs" bridge transport; only one component may own it.
         if self.aprsd.enabled and self.tnc.enabled:
-            raise ValueError("enable either [aprsd] or [tnc] for APRS messaging, not both")
+            raise ValueError(
+                "[aprsd] and [tnc] cannot both be enabled: APRSd owns the station's APRS/KISS "
+                "session, so use APRSd for RF and APRS-IS (see meshtop#22)"
+            )
         return self
 
 
