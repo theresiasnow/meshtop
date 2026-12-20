@@ -116,7 +116,7 @@ class SourceConfig(BaseModel):
 class NmeaServerConfig(BaseModel):
     enabled: bool = False  # opt-in: a listener is only opened when asked for
     host: str = "127.0.0.1"  # listen address; use "0.0.0.0" explicitly to serve other machines
-    port: int = 10110
+    port: int = Field(default=10110, ge=0, le=65535)  # 0 = OS-assigned (tests)
 
 
 class AprsConfig(BaseModel):
@@ -132,13 +132,13 @@ class AprsConfig(BaseModel):
 class GpsdConfig(BaseModel):
     enabled: bool = False  # opt-in: a listener is only opened when asked for
     host: str = "127.0.0.1"  # listen address; use "0.0.0.0" explicitly to serve other machines
-    port: int = 2947
+    port: int = Field(default=2947, ge=0, le=65535)  # 0 = OS-assigned (tests)
 
 
 class RigtopConfig(BaseModel):
     enabled: bool = False
     host: str = "127.0.0.1"  # listen address; use "0.0.0.0" explicitly to serve other machines
-    port: int = 10111
+    port: int = Field(default=10111, ge=0, le=65535)  # 0 = OS-assigned (tests)
 
 
 MIN_BEACON_INTERVAL = 60  # seconds; shortest RF beacon period accepted

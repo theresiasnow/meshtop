@@ -112,6 +112,26 @@ def test_servers_bind_loopback_by_default(make, attr):
         srv.stop()
 
 
+@pytest.mark.parametrize(
+    "make",
+    [
+        lambda: NmeaServer(NmeaServerConfig(port=0)),
+        lambda: GpsdSink(GpsdConfig(port=0)),
+        lambda: RigtopSink(RigtopConfig(enabled=True, port=0)),
+    ],
+)
+def test_port_reports_the_bound_port_when_config_asks_for_an_ephemeral_one(make):
+    srv = make()
+    assert srv.port == 0  # not listening yet: the configured value
+    srv.start()
+    try:
+        assert srv.port != 0
+        with socket.create_connection(("127.0.0.1", srv.port), timeout=2):
+            pass
+    finally:
+        srv.stop()
+
+
 def test_explicit_wildcard_host_is_honoured_and_warned():
     msgs: list[str] = []
     sink_id = logger.add(lambda m: msgs.append(str(m)), level="WARNING")
