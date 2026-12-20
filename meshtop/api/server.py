@@ -31,9 +31,12 @@ from meshtop.api import schema
 from meshtop.api.token import default_token_path, load_or_create_token
 from meshtop.config import ApiConfig
 from meshtop.netutil import is_loopback
+from meshtop.runtime import MeshSendError
 from meshtop.state import Event, MeshState
 
-MAX_BODY = 4096  # the only body is a short send request; read this much, never more
+MAX_BODY = 4096  # the only body is a short send request: keep this much, never more
+MAX_DRAIN = 65536  # read (and drop) up to this much so a refusal is not lost to a reset
+SEND_WAIT = 5.0  # seconds a send waits for the one before it (a stuck device write)
 SEND_KEYS = frozenset({"dest", "text", "channel_index", "client_ref", "via"})
 _CLIENT_REF = re.compile(r"[A-Za-z0-9._:-]{1,64}")
 IDEMPOTENCY_TTL = 24 * 3600.0
@@ -197,14 +200,25 @@ class _Handler(BaseHTTPRequestHandler):
         the client loses the response. It is only parsed after the Host and token checks."""
         declared = _uint(self.headers.get("Content-Length", "")) or 0
         self._body_too_large = declared > MAX_BODY
-        left = min(declared, MAX_BODY)
+        left = min(declared, MAX_DRAIN)
+        kept = 0
+        deadline = time.monotonic() + REQUEST_TIMEOUT  # one slow-drip client cannot hold a thread
         chunks = []
-        while left > 0:
-            chunk = self.rfile.read(left)
-            if not chunk:
-                break
-            chunks.append(chunk)
-            left -= len(chunk)
+        try:
+            while left > 0:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    raise TimeoutError
+                self.connection.settimeout(remaining)
+                chunk = self.rfile.read1(min(left, 65536))
+                if not chunk:
+                    break
+                if kept < MAX_BODY:
+                    chunks.append(chunk[: MAX_BODY - kept])
+                    kept += len(chunks[-1])
+                left -= len(chunk)
+        except OSError:  # includes the deadline: treat what arrived as the whole body
+            self.close_connection = True
         self._body = b"".join(chunks)
 
     def _read_json(self) -> dict[str, Any]:
@@ -507,8 +521,6 @@ class ApiServer:
 
     def post_message(self, body: dict[str, Any]) -> tuple[int, dict[str, Any]]:
         """Send one text to one explicitly named node. Never forwards, broadcasts or defaults."""
-        from meshtop.runtime import MeshSendError
-
         if self._send is None:
             raise ApiError(409, "transport_unavailable", "this runtime cannot send")
         extra = sorted(set(body) - SEND_KEYS)
@@ -526,50 +538,64 @@ class ApiServer:
         via = body.get("via", [])
         if not isinstance(via, list) or not all(isinstance(v, str) for v in via) or len(via) > 16:
             raise ApiError(422, "invalid_request", "via must be a list of up to 16 strings")
-        if "meshtop" in via:
+        if any(v.lower() == "meshtop" for v in via):
             raise ApiError(422, "loop_detected", "this message already passed through meshtop")
         native = schema.native_id(dest)
         fingerprint = (native.lower() if native.startswith("!") else native, text, channel)
 
-        with self._send_gate:
-            now = time.monotonic()
-            if ref is not None:
-                prior = self._refs.get(ref)
-                if prior is not None and prior[0] > now:
-                    if prior[1] != fingerprint:
-                        raise ApiError(409, "client_ref_conflict", "client_ref reused for another")
-                    rec = self.state.message(prior[2])
-                    return 200, schema.message_json(rec) if rec else prior[3]
-            window = self.cfg.send_per_min
-            while self._sent_at and now - self._sent_at[0] >= 60.0:
-                self._sent_at.popleft()
-            if len(self._sent_at) >= window:
-                wait = max(1, math.ceil(60.0 - (now - self._sent_at[0])))
+        if not self._send_gate.acquire(timeout=SEND_WAIT):
+            raise ApiError(503, "busy", "another send is stuck; try again shortly")
+        try:
+            return self._post_locked(native, text, channel, ref, fingerprint)
+        finally:
+            self._send_gate.release()
+
+    def _post_locked(
+        self,
+        native: str,
+        text: str,
+        channel: int,
+        ref: str | None,
+        fingerprint: tuple,
+    ) -> tuple[int, dict[str, Any]]:
+        now = time.monotonic()
+        if ref is not None:
+            prior = self._refs.get(ref)
+            if prior is not None and prior[0] > now:
+                if prior[1] != fingerprint:
+                    raise ApiError(409, "client_ref_conflict", "client_ref reused for another")
+                rec = self.state.message(prior[2])
+                return 200, schema.message_json(rec) if rec else prior[3]
+        window = self.cfg.send_per_min
+        while self._sent_at and now - self._sent_at[0] >= 60.0:
+            self._sent_at.popleft()
+        if len(self._sent_at) >= window:
+            wait = max(1, math.ceil(60.0 - (now - self._sent_at[0])))
+            raise ApiError(
+                429,
+                "rate_limited",
+                f"at most {window} sends per minute",
+                headers={"Retry-After": str(wait)},
+            )
+        try:
+            rec = self._send(native, text, channel, ack_timeout=self.cfg.ack_timeout)
+        except MeshSendError as exc:
+            if exc.code == "transport_unavailable":
+                raise ApiError(409, exc.code, str(exc)) from None
+            if exc.code == "transmit_failed":
+                self._sent_at.append(now)  # it may have reached the radio: it counts
                 raise ApiError(
-                    429,
-                    "rate_limited",
-                    f"at most {window} sends per minute",
-                    headers={"Retry-After": str(wait)},
-                )
-            try:
-                rec = self._send(native, text, channel, ack_timeout=self.cfg.ack_timeout)
-            except MeshSendError as exc:
-                if exc.code == "transport_unavailable":
-                    raise ApiError(409, exc.code, str(exc)) from None
-                if exc.code == "transmit_failed":
-                    self._sent_at.append(now)  # it may have reached the radio: it counts
-                    raise ApiError(
-                        502,
-                        exc.code,
-                        str(exc),
-                        extra={"message": schema.message_json(exc.record)} if exc.record else None,
-                    ) from None
-                raise ApiError(422, "invalid_request", str(exc)) from None
-            self._sent_at.append(now)
-            doc = schema.message_json(rec)
-            if ref is not None:
-                self._remember(ref, now, fingerprint, rec.id, doc)
-            return 201, doc
+                    502,
+                    exc.code,
+                    str(exc),
+                    extra={"message": schema.message_json(exc.record)} if exc.record else None,
+                ) from None
+            raise ApiError(422, "invalid_request", str(exc)) from None
+        self._sent_at.append(now)
+        doc = schema.message_json(rec)
+        if ref is not None:
+            self._remember(ref, now, fingerprint, rec.id, doc)
+        return 201, doc
 
     def _remember(
         self, ref: str, now: float, fingerprint: tuple, msg_id: str, doc: dict[str, Any]

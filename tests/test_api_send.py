@@ -3,6 +3,7 @@
 import http.client
 import json
 import os
+import time
 
 import pytest
 from pydantic import ValidationError
@@ -332,3 +333,76 @@ def test_concurrent_identical_requests_send_once(rt):
     [t.start() for t in threads]
     [t.join(10) for t in threads]
     assert sorted(results) == [200] * 5 + [201] and len(rt.iface_.sent) == 1
+
+
+# ── hardening after review ───────────────────────────────────────────────────
+
+
+def test_the_unset_node_number_is_not_a_destination(rt):
+    status, body, _ = post(rt, {"dest": "!00000000", "text": "x"})
+    assert status == 422 and rt.iface_.sent == []
+
+
+def test_the_own_node_guard_ignores_case_and_fails_closed_when_unknown(rt):
+    rt.mesh.on_local_node_id(LOCAL.upper().replace("!", "!"))  # an id stored in any case
+    assert post(rt, {"dest": LOCAL, "text": "x"})[0] == 422
+    rt.mesh.on_local_node_id("")  # identity not known: cannot tell "not ourselves"
+    status, body, _ = post(rt, GOOD)
+    assert status == 409 and body["error"]["code"] == "transport_unavailable"
+    assert rt.iface_.sent == []
+
+
+def test_a_transmit_failure_does_not_leak_the_cause(rt):
+    rt.iface_.fail_with = OSError("could not open COM7 at 192.168.1.50:4403 errno 13")
+    status, body, _ = post(rt, GOOD)
+    assert status == 502
+    blob = json.dumps(body)
+    assert "COM7" not in blob and "192.168" not in blob and "errno" not in blob
+
+
+def test_a_lone_surrogate_is_422_not_a_crash(rt):
+    raw = b'{"dest": "' + OTHER.encode() + b'", "text": "\\ud800"}'
+    status, body, _ = post(rt, None, raw=raw)
+    assert status == 422 and body["error"]["code"] == "invalid_request"
+    assert rt.iface_.sent == []
+
+
+def test_the_loop_check_ignores_case(rt):
+    assert post(rt, {**GOOD, "via": ["MeshTop"]})[1]["error"]["code"] == "loop_detected"
+
+
+def test_a_stuck_send_does_not_stall_every_later_request(rt, monkeypatch):
+    monkeypatch.setattr("meshtop.api.server.SEND_WAIT", 0.2)
+    assert rt.api_server._send_gate.acquire(timeout=1)  # an earlier send that never returns
+    try:
+        status, body, _ = post(rt, GOOD)
+        assert status == 503 and body["error"]["code"] == "busy"
+        assert get(rt, "/v1")[0] == 200  # reads are unaffected
+    finally:
+        rt.api_server._send_gate.release()
+    assert post(rt, GOOD)[0] == 201
+
+
+def test_a_slow_body_is_cut_off_at_a_deadline(rt, monkeypatch):
+    import socket
+
+    monkeypatch.setattr("meshtop.api.server.REQUEST_TIMEOUT", 0.6)
+    with socket.create_connection(("127.0.0.1", rt.api_server.port), timeout=5) as sock:
+        head = (
+            "POST /v1/messages HTTP/1.1\r\nHost: 127.0.0.1\r\n"
+            f"Authorization: Bearer {TOKEN}\r\nContent-Type: application/json\r\n"
+            "Content-Length: 100\r\n\r\n"
+        )
+        sock.sendall(head.encode() + b" ")  # one byte of a promised hundred, then silence
+        started = time.monotonic()
+        time.sleep(1.2)  # well past the 0.6 s deadline: the server must have answered by now
+        sock.settimeout(2)
+        reply = sock.recv(4096)
+    assert time.monotonic() - started < 5
+    assert reply.split(b" ", 2)[1] == b"400" and rt.iface_.sent == []
+
+
+def test_an_oversized_body_still_gets_its_413(rt):
+    for _ in range(5):  # the refusal must survive the connection being closed on unread data
+        status, body, _ = post(rt, None, raw=b'{"text":"' + b"x" * 40000 + b'"}')
+        assert status == 413 and body["error"]["code"] == "payload_too_large"

@@ -29,8 +29,8 @@ refused at startup.
   created owner-only (`0600`) on first start and never overwritten; on POSIX a group- or
   world-readable file is refused. It is never in the config, the logs or the TUI. No CORS headers are
   ever sent, so a web page cannot read responses.
-- **Checks run in order**: Host, token, then the route. Connections are one-shot, read-timed and
-  capped (32 open, 8 event streams).
+- **Checks run in order**: Host, token, then the route. Connections are one-shot, read-timed (a slow
+  sender is cut off after 10 s) and capped (32 open, 8 event streams).
 - **Read-only unless `allow_send`**, and even then a send names exactly one node. There is no
   broadcast, no default recipient, no name lookup and no forwarding. A client that wants to relay
   something between networks does it itself, explicitly.
@@ -99,18 +99,21 @@ A broadcast cannot be acknowledged, so a relayed one stays `relayed`. Inbound me
   refused as a loop (`loop_detected`).
 - `client_ref` (1-64 of `A-Za-z0-9._:-`) makes a retry safe: the same `client_ref` with the same
   message within 24 hours returns the original message with `200` and sends nothing; with a
-  different message it is `409 client_ref_conflict`. Idempotency is in memory: **a retry across a
-  restart can send twice**.
+  different message it is `409 client_ref_conflict`. Idempotency is in memory and bounded:
+  **a retry across a restart can send twice**, only the last 1000 refs are kept, and a send that
+  failed with `502` is not remembered (the write may still have reached the radio, so a retry can
+  send twice).
 
 | Status | Code | When |
 |---|---|---|
 | 201 | | written to the device (`queued_to_radio`) |
 | 200 | | a repeat of a `client_ref` already sent |
 | 403 | `send_disabled` | `allow_send` is off |
-| 409 | `transport_unavailable` | the device link is down; no other connection is ever opened |
-| 422 | `invalid_request` | bad field, or a destination that is not exactly one other node (`^all`, `!ffffffff`, names, this node) |
+| 409 | `transport_unavailable` | the device link is down, or this node's own id is not known yet; no other connection is ever opened |
+| 422 | `invalid_request` | bad field, or a destination that is not exactly one other node (`^all`, `!ffffffff`, `!00000000`, names, this node) |
 | 429 | `rate_limited` | over `send_per_min`; see `Retry-After` |
-| 502 | `transmit_failed` | the device refused the write; the failed message is in `message` |
+| 502 | `transmit_failed` | the device refused the write; the failed message is in `message` (the cause is only in the log) |
+| 503 | `busy` | an earlier send is stuck on the device; try again shortly |
 
 ## Events
 
