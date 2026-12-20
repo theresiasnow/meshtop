@@ -26,9 +26,8 @@ from meshtop.runtime import (
     Runtime,
 )
 from meshtop.sources.meshtastic import NodeInfo, TextMessage
+from tests.mesh_fakes import LOCAL, OTHER, Factory, FakeSource
 
-LOCAL = "!aaaaaaaa"
-OTHER = "!bbbbbbbb"
 
 
 @pytest.fixture(autouse=True)
@@ -49,74 +48,6 @@ def _fix(node_id: str, lat: float = 59.0) -> Position:
     return Position(
         lat=lat, lon=18.0, fix=True, node_id=node_id, source="mesh", timestamp=datetime.now(UTC)
     )
-
-
-class FakeSource:
-    """Stands in for Serial/BLE/TCP: records its callbacks so tests can inject events."""
-
-    def __init__(self, cfg, on_pos, on_tel, on_node, on_text, on_status, on_traceroute=None):
-        self.cfg = cfg
-        self.on_pos, self.on_tel, self.on_node = on_pos, on_tel, on_node
-        self.on_text, self.on_status = on_text, on_status
-        self.started = self.stopped = False
-        self.entered: threading.Event | None = None  # set when start() is reached (blocking)
-        self.gate: threading.Event | None = None  # start() blocks until this is set
-        now = int(datetime.now(UTC).timestamp())
-        self._iface = SimpleNamespace(
-            localNode=SimpleNamespace(nodeNum=0xAAAAAAAA),
-            nodes={
-                LOCAL: {
-                    "user": {"id": LOCAL, "shortName": "ME", "longName": "Me"},
-                    "position": {"latitudeI": 590000000, "longitudeI": 180000000, "time": now},
-                },
-                OTHER: {
-                    "user": {"id": OTHER, "shortName": "ZZ", "longName": "Other"},
-                    "position": {"latitudeI": 600000000, "longitudeI": 190000000, "time": now},
-                },
-            },
-        )
-
-    def start(self):
-        if self.gate is not None:
-            self.entered.set()
-            self.gate.wait(10)  # bounded: a test that forgets to release cannot hang
-        self.started = True
-        self.on_status(True)
-
-    def stop(self):
-        self.stopped = True
-
-
-class Factory:
-    """Builds FakeSources. ``block`` makes every start() wait on ``gate`` (after ``entered``);
-    ``hooks`` maps a 1-based call number to a function that customises that source."""
-
-    def __init__(self, fail_times: int = 0, block: bool = False):
-        self.fail_times = fail_times
-        self.block = block
-        self.created: list[FakeSource] = []
-        self.calls = 0
-        self.called = threading.Event()
-        self.entered = threading.Event()
-        self.gate = threading.Event()
-        self.hooks: dict[int, Callable[[FakeSource], None]] = {}
-
-    def __call__(self, cfg, *callbacks, **kw):
-        self.calls += 1
-        src = FakeSource(cfg, *callbacks, **kw)
-        if self.block:
-            src.entered, src.gate = self.entered, self.gate
-        if self.calls <= self.fail_times:
-            src.start = lambda: (_ for _ in ()).throw(OSError("Could not open port COM9"))
-        if hook := self.hooks.get(self.calls):
-            hook(src)
-        self.created.append(src)
-        self.called.set()
-        return src
-
-    @property
-    def last(self) -> FakeSource:
-        return self.created[-1]
 
 
 class Recorder(Listener):
