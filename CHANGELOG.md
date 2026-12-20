@@ -1,3 +1,9 @@
+## v0.12.2 (2026-12-20)
+
+### Fix
+
+- **tui**: show configured sink ports in status rows (#60)
+
 ## v0.12.1 (2026-12-20)
 
 ### Fix
