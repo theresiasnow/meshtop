@@ -2,19 +2,11 @@
 
 from __future__ import annotations
 
-import ipaddress
 import socket
 
 from loguru import logger
 
-
-def is_loopback(host: str) -> bool:
-    if host.lower() == "localhost":
-        return True
-    try:
-        return ipaddress.ip_address(host).is_loopback
-    except ValueError:
-        return False
+from meshtop.netutil import is_loopback
 
 
 def listen_socket(name: str, host: str, port: int) -> socket.socket:

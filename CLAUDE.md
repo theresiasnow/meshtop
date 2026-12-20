@@ -21,6 +21,7 @@ meshtop/
     tcp.py         # TCP source (Meshtastic TCPInterface)
     ble.py         # BLE source (bleak + meshtastic BLEInterface)
     lora.py        # LoRa-gateway via MQTT (paho-mqtt)
+    aprsd_api.py   # outbound messaging adapter for the standalone APRSd HTTP API (bridge sender)
   sinks/
     __init__.py
     nmea_server.py # TCP NMEA server for pi-star (default port 10110)

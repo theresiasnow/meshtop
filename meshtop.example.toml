@@ -61,6 +61,20 @@ callsign         = "N0CALL"
 ssid             = 9
 beacon_interval  = 0                # 0 = no beacon (default). N >= 60 transmits your position on RF every N seconds
 
+# ── APRSd messaging (outbound) ───────────────────────────────────────────────
+# Sends bridge messages to the standalone APRSd service instead of meshtop's own TNC. APRSd owns
+# APRS: routes, ACKs, retries, rate limits. Use this OR [tnc], not both. Off by default; nothing
+# is sent unless a [[bridge.routes]] entry targets "aprs".
+# WARNING: forwarded mesh messages become public: in the clear on the air (rf), or published and
+# archived online (aprs-is). acknowledge_public = true says you accept that.
+[aprsd]
+enabled    = false
+url        = "http://127.0.0.1:8745"   # plain http, loopback IP only ("localhost" is refused)
+# token_file         = "/path/to/aprsd/token"   # the token file APRSd wrote (required when enabled)
+# route              = "rf"                     # REQUIRED when enabled: "aprs-is" or "rf" (no default)
+# acknowledge_public = true                     # REQUIRED when enabled
+timeout    = 5.0                        # seconds, total per request (blocks mesh receive meanwhile)
+
 # ── JS8Call two-way messaging ─────────────────────────────────────────────────
 [js8call]
 enabled       = false

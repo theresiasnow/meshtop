@@ -90,6 +90,49 @@ beaconing from APRSd for new setups.
 > rigtop sink uses its own port (10111), so it does not conflict with a standalone Rigtop that
 > serves NMEA/gpsd on 10110/2947.
 
+### APRSd messaging (optional, outbound)
+
+APRS messaging belongs to the standalone [APRSd](https://github.com/theresiasnow/aprsd) service.
+meshtop can hand it a bridge message instead of using its own TNC. It is off by default and
+needs every one of these, so nothing is ever sent by accident:
+
+```toml
+[aprsd]
+enabled            = true
+token_file         = "/path/to/aprsd/token"   # the token file APRSd wrote
+route              = "rf"                     # "aprs-is" or "rf": required, there is no default
+acknowledge_public = true                     # required: see the warning below
+
+[[bridge.routes]]
+source = "mesh"
+target = "aprs"
+from_id = "!a1b2c3d4"
+to_id = "SM0ABC-7"
+```
+
+> **Forwarded messages are public.** The bridge relays direct messages that were private on the
+> mesh. With `route = "rf"` the sender id and text go out **in the clear on the air**; with
+> `route = "aprs-is"` they are **published on the internet and archived** (for example by
+> aprs.fi), whatever their privacy on the mesh. `acknowledge_public = true` records that you
+> accept this for the routes you configure. Check your licence and local rules first.
+
+- The URL must be a plain `http://` loopback **IP** address (default `http://127.0.0.1:8745`);
+  `localhost` and other names are refused. The bearer token is sent to whatever process listens
+  on that port, so on a machine shared with other users keep APRSd running (another user could
+  otherwise bind the port and receive the token).
+- Use `[aprsd]` **or** `[tnc]`, not both: APRSd owns the station's APRS/KISS session. The config
+  is rejected otherwise, and `[tnc]` is then not available as an APRS position or message source.
+- A message counts as `sent` only when APRSd confirms it wrote it to the route; a refusal (route
+  disabled, rate limit, transmit failure, loop, invalid text) is recorded as `failed` with
+  APRSd's code. Invalid text and loops are not retried. There is no `acked` yet: this slice sends
+  only, and inbound messages and ACKs are not read.
+- Every send carries an idempotency key, so a repeat of the same forward cannot send twice. The
+  bridge does not yet retry failed forwards on its own.
+- APRSd accepts ASCII text only (up to 67 characters, none of `{ | ~`); anything else fails
+  with APRSd's validation error rather than being altered.
+- The request has a total deadline (`timeout`, default 5 s) and runs on the thread that received
+  the message, so a stalled APRSd delays mesh receive for up to that long.
+
 ### Encryption keys (PSK)
 
 Keys are base64-encoded and set in the TOML file or via the `channel` command in the TUI.

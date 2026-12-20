@@ -242,6 +242,12 @@ class Runtime:
         senders: dict[str, Any] = {"mesh": _MeshSender(self)}
         if self.tnc_src:
             senders["aprs"] = self.tnc_src
+        self.aprsd_sender = None
+        if cfg.aprsd.enabled:  # construction never touches the network
+            from meshtop.sources.aprsd_api import AprsdSender
+
+            self.aprsd_sender = AprsdSender(cfg.aprsd)
+            senders["aprs"] = self.aprsd_sender
         if self.js8call_src:
             senders["js8call"] = self.js8call_src
         self._local_ids: dict[str, set[str]] = {
@@ -295,6 +301,8 @@ class Runtime:
                 lines.append(f"{base} — APRS beacon every {cfg.tnc.beacon_interval}s")
             else:
                 lines.append(f"{base} — no beacon")
+        if cfg.aprsd.enabled:
+            lines.append(f"APRSd messaging {cfg.aprsd.url} route={cfg.aprsd.route} (outbound only)")
         if cfg.js8call.enabled:
             lines.append(f"JS8Call {cfg.js8call.host}:{cfg.js8call.port}")
         if cfg.radio.enabled:
