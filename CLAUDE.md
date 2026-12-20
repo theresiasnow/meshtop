@@ -2,7 +2,9 @@
 
 ## Product architecture
 
-Read [AGENTS.md](AGENTS.md), then [ARCHITECTURE.md](ARCHITECTURE.md) and [ROADMAP.md](ROADMAP.md), before changing inter-app boundaries, transport selection or runtime ownership. The shared suite architecture lives in [radio-ops](https://github.com/theresiasnow/radio-ops/blob/main/ARCHITECTURE.md); it is the target design, not proof that future interfaces exist. Follow the existing implementation contracts until explicitly migrated.
+Read [AGENTS.md](AGENTS.md), then [ARCHITECTURE.md](ARCHITECTURE.md) and [ROADMAP.md](ROADMAP.md), before changing inter-app boundaries, transport selection or runtime ownership. **For cross-product, backend, transport or plugin changes, read the four canonical radio-ops documents linked in AGENTS.md** (architecture, contracts, plugin architecture and suite roadmap), resolving them as described there. They are the target design, not proof that future interfaces exist. Follow the existing implementation contracts until explicitly migrated.
+
+For shared review workflows, use the installed [pr-review-and-fix skill](https://github.com/Anaxiatech-AB/claude-skills/blob/main/pr-review-and-fix/SKILL.md) with this repo's [review mandates](.claude/skills/pr-review-and-fix/references/review-mandates.md) and other local overlays; preserve the repository's existing PR rules.
 
 
 ## Project layout
