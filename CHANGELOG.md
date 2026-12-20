@@ -1,3 +1,9 @@
+## v0.16.0 (2026-12-20)
+
+### Feat
+
+- **runtime**: owned mesh send with delivery tracking (#71)
+
 ## v0.15.0 (2026-12-20)
 
 ### Feat
