@@ -1,0 +1,11 @@
+# One line-ending rule for Linux, macOS and Windows: text files are LF in the repository AND in
+# every checkout, whatever core.autocrlf the contributor has. Windows-only launchers keep CRLF.
+* text=auto eol=lf
+
+*.bat text eol=crlf
+*.cmd text eol=crlf
+
+*.png binary
+*.ico binary
+*.jpg binary
+*.gif binary
