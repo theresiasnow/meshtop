@@ -1,3 +1,9 @@
+## v0.11.0 (2026-12-20)
+
+### Feat
+
+- **aprsd**: follow APRSd messages, ACKs and route state read-only (#56)
+
 ## v0.10.0 (2026-12-20)
 
 ### Feat
