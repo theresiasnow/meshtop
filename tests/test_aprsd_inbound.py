@@ -568,7 +568,14 @@ def test_a_garbage_route_is_ignored(aprsd, client):
 
 # ── ACKs settle bridge deliveries ────────────────────────────────────────────
 
-ROUTE = {"source": "mesh", "target": "aprs", "from_id": "!a1b2c3d4", "to_id": "SM0ABC-7"}
+ROUTE = {
+    "source": "mesh",
+    "target": "aprs",
+    "from_id": "!a1b2c3d4",
+    "to_id": "SM0ABC-7",
+    "publish_direct_messages": True,
+}
+GATEWAY = {"mesh_to_aprs": True}
 
 
 class _FakeSender:
@@ -596,6 +603,7 @@ def _runtime_with_delivery(aprsd, tmp_path):
     sender = _FakeSender()
     rt.bridge._senders["aprs"] = sender
     rt.bridge._cfg.routes.append(aprsd_route())
+    rt.bridge._cfg.gateway.mesh_to_aprs = True  # the direct route publishes: the direction is on
     rt._local_ids["mesh"] = {"!00000001"}
     (d,) = rt.bridge.route(
         TextMessage(
@@ -627,7 +635,7 @@ def test_an_acked_event_settles_the_matching_delivery_and_a_replay_changes_nothi
     aprsd.push(frame(5, "message.created", msg("05", rev=5)))
     wait_for(lambda: "05" in sink.ids)
     assert d.state is DeliveryState.ACKED
-    assert sender.sent == ["!a1b2c3d4: hi"]  # replaying events never re-sends
+    assert sender.sent == ["[gw] !a1b2c3d4: hi"]  # replaying events never re-sends
     assert aprsd.paths("POST") == []
 
 
@@ -654,7 +662,7 @@ def test_a_final_failure_marks_the_delivery_failed_and_never_retries_it(
     wait_for(lambda: d.state is DeliveryState.FAILED)
     assert state in d.error
     assert rt.bridge.retry_failed() == []  # it already left the radio: no second send
-    assert sender.sent == ["!a1b2c3d4: hi"]
+    assert sender.sent == ["[gw] !a1b2c3d4: hi"]
 
 
 def test_a_delivery_acked_while_the_stream_was_down_is_settled_by_the_list(aprsd, client, tmp_path):
@@ -736,7 +744,7 @@ def test_a_report_that_overtakes_the_hand_over_still_settles_the_delivery():
             return RemoteRef("OUT1", "sent")
 
     bridge = MessageBridge(
-        BridgeConfig(routes=[ROUTE]),
+        BridgeConfig(routes=[ROUTE], gateway=GATEWAY),
         {"aprs": RacingSender()},
         local_ids=lambda: {"mesh": {"!00000001"}},
     )
@@ -753,7 +761,7 @@ def test_a_200_for_a_message_already_acked_is_acked_at_once_and_never_shown_as_s
 
     shown: list[str] = []
     bridge = MessageBridge(
-        BridgeConfig(routes=[ROUTE]),
+        BridgeConfig(routes=[ROUTE], gateway=GATEWAY),
         {"aprs": _FakeSender(state="acked")},
         local_ids=lambda: {"mesh": {"!00000001"}},
         on_delivery=lambda d: shown.append(d.label),
@@ -780,7 +788,7 @@ def test_a_failed_attempt_then_an_idempotent_retry_that_finds_the_ack_is_acked()
             return RemoteRef("OUT1", "acked")  # the repeat client_ref: 200 with the stored record
 
     bridge = MessageBridge(
-        BridgeConfig(routes=[ROUTE]),
+        BridgeConfig(routes=[ROUTE], gateway=GATEWAY),
         {"aprs": FlakySender()},
         local_ids=lambda: {"mesh": {"!00000001"}},
     )
@@ -799,7 +807,7 @@ def test_a_state_that_is_not_sent_or_acked_is_never_shown_as_either(state):
     from meshtop.config import BridgeConfig
 
     bridge = MessageBridge(
-        BridgeConfig(routes=[ROUTE]),
+        BridgeConfig(routes=[ROUTE], gateway=GATEWAY),
         {"aprs": _FakeSender(state=state)},
         local_ids=lambda: {"mesh": {"!00000001"}},
     )
@@ -903,7 +911,7 @@ def test_runtime_shows_inbound_messages_but_never_routes_them_to_the_bridge(
         aprsd={"inbound": True, "token_file": str(tmp_path / "token"), "url": aprsd.url},
         bridge={
             "routes": [
-                {"source": "aprs", "target": "mesh", "from_id": "SM0ABC-7", "to_id": "!a1b2c3d4"}
+                {"source": "mesh", "target": "js8call", "from_id": "!a1b2c3d4", "to_id": "SM0ABC"}
             ]
         },
     )
@@ -912,7 +920,7 @@ def test_runtime_shows_inbound_messages_but_never_routes_them_to_the_bridge(
     aprsd.messages = [msg("01", text="to the mesh?")]
     rt = Runtime(cfg)
     routed: list = []
-    monkeypatch.setattr(rt.bridge, "route", lambda m: routed.append(m) or [])
+    monkeypatch.setattr(rt.bridge, "route", lambda m, facts=None: routed.append(m) or [])
     rec = Rec()
     rt.add_listener(rec)
     try:

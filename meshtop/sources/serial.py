@@ -46,6 +46,7 @@ class SerialSource:
                 on_text=self._on_text,
                 on_traceroute=self._on_traceroute,
                 source_tag="serial",
+                iface=interface,
             )
 
         def on_connect(interface, topic=pub.AUTO_TOPIC) -> None:

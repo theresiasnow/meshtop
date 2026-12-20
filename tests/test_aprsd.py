@@ -130,6 +130,13 @@ def _sender(aprsd: FakeAprsd, tmp_path, **kw) -> AprsdSender:
     return AprsdSender(_cfg(aprsd.url, tmp_path, **kw))
 
 
+DM_ROUTE = {
+    "source": "mesh",
+    "target": "aprs",
+    "from_id": "!a1b2c3d4",
+    "to_id": "SM0ABC-7",
+    "publish_direct_messages": True,
+}
 ORIGIN = Origin(network="mesh", id="!a1b2c3d4", message_id="9981", delivery_id=1)
 
 
@@ -568,7 +575,8 @@ def _mesh_msg(text="hi", msg_id="77") -> TextMessage:
 
 def _bridge(aprsd: FakeAprsd, tmp_path, max_attempts=3):
     cfg = BridgeConfig(
-        routes=[{"source": "mesh", "target": "aprs", "from_id": "!a1b2c3d4", "to_id": "SM0ABC-7"}],
+        routes=[DM_ROUTE],
+        gateway={"mesh_to_aprs": True},
         max_attempts=max_attempts,
     )
     return MessageBridge(
@@ -581,7 +589,7 @@ def test_bridge_forwards_through_aprsd_and_records_sent(aprsd, tmp_path):
     assert d.state.value == "sent" and d.remote_id.startswith("01X")
     (req,) = aprsd.requests
     assert req["json"]["dest"] == "SM0ABC-7"
-    assert req["json"]["text"] == "!a1b2c3d4: hello"
+    assert req["json"]["text"] == "[gw] !a1b2c3d4: hello"
     assert req["json"]["origin"]["message_id"] == "77"
 
 
@@ -608,11 +616,23 @@ def test_a_bridge_retry_reuses_the_client_ref(aprsd, tmp_path):
 
 def test_a_permanent_refusal_is_not_retried(aprsd, tmp_path):
     aprsd.status = 422
-    aprsd.body = _error("invalid_request", "text must be ASCII")
+    aprsd.body = _error("invalid_request", "bad request")
     bridge = _bridge(aprsd, tmp_path)
-    (d,) = bridge.route(_mesh_msg("hej å"))
+    (d,) = bridge.route(_mesh_msg("hello"))
     assert d.state.value == "failed" and d.attempts == 3  # exhausted at once
     assert bridge.retry_failed() == [] and len(aprsd.requests) == 1
+
+
+@pytest.mark.parametrize(
+    "text",
+    ["hej å", "a{b", "a|b", "a~b", "line\nbreak", "tab\there", "x" * 60],
+    ids=["non-ascii", "brace", "pipe", "tilde", "newline", "tab", "too-long"],
+)
+def test_text_aprs_cannot_carry_fails_permanently_without_a_request(aprsd, tmp_path, text):
+    bridge = _bridge(aprsd, tmp_path)
+    (d,) = bridge.route(_mesh_msg(text))
+    assert d.state.value == "failed" and d.attempts == 3  # not retryable: the text cannot change
+    assert bridge.retry_failed() == [] and aprsd.requests == []  # APRSd was never asked
 
 
 def test_two_id_less_messages_with_the_same_text_are_both_sent(aprsd, tmp_path):
@@ -685,11 +705,7 @@ def test_a_timed_out_send_then_an_idempotent_retry_finds_the_acked_record(aprsd,
     aprsd.state = "acked"
     aprsd.delay = 30  # the first handler holds its answer until released
     bridge = MessageBridge(
-        BridgeConfig(
-            routes=[
-                {"source": "mesh", "target": "aprs", "from_id": "!a1b2c3d4", "to_id": "SM0ABC-7"}
-            ]
-        ),
+        BridgeConfig(routes=[DM_ROUTE], gateway={"mesh_to_aprs": True}),
         {"aprs": _sender(aprsd, tmp_path, timeout=0.3)},
         local_ids=lambda: {"mesh": {"!00000001"}},
     )

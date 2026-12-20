@@ -277,16 +277,31 @@ def normalize_address(transport: str, value: str) -> str:
 
 
 class BridgeRoute(BaseModel):
-    """One explicit, one-way forwarding rule.
+    """One explicit, one-way forwarding rule, to the single destination ``to_id`` on ``target``.
 
-    Only direct messages from ``from_id`` (on ``source``) addressed to this station
-    are relayed, and only to the single destination ``to_id`` on ``target``.
+    A plain route relays only direct messages from ``from_id`` (on ``source``) addressed to this
+    station. Two kinds of route are different, because they publish mesh text on APRS, and each
+    needs its own explicit opt-in (and ``[bridge.gateway] mesh_to_aprs = true``):
+
+    * ``channel`` (mesh -> aprs): that public mesh channel's *broadcasts* from ``from_id``, never
+      direct messages; the channel must be in ``[bridge.gateway] allowed_channels``.
+    * ``publish_direct_messages = true`` (mesh -> aprs, no ``channel``): direct messages to this
+      station from ``from_id`` are published on APRS. Without it such a route is refused at load.
+
+    Neither proves who sent the text: a mesh sender (and, from APRS, a callsign) is a claim.
     """
 
     source: Transport
     target: Transport
     from_id: str
     to_id: str
+    channel: str = ""  # mesh -> aprs only: the channel NAME (as the device reports it)
+    publish_direct_messages: bool = False  # mesh -> aprs only, without channel: see above
+
+    @field_validator("channel")
+    @classmethod
+    def _strip_channel(cls, v: str) -> str:
+        return v.strip()
 
     @field_validator("to_id")
     @classmethod
@@ -306,10 +321,72 @@ class BridgeRoute(BaseModel):
         return v
 
 
+class GatewayConfig(BaseModel):
+    """The APRS <-> Meshtastic gateway (through APRSd). Everything is off by default.
+
+    Each direction is enabled on its own. ``mesh_to_aprs`` puts mesh text on a public network. It
+    carries a direct message only on a route that says ``publish_direct_messages = true``, and a
+    channel's broadcasts only on a route naming a channel listed in ``allowed_channels`` (empty by
+    default: none). ``allowed_channels`` are channel NAMES as the device itself reports them for
+    the packet (a packet on an unnamed channel, an encrypted one with a non-default key, one that
+    came via MQTT or one with no channel field is never forwarded). Listing a channel says it is
+    fit for public APRS; the mesh sender on it is unauthenticated.
+
+    ``aprs_to_mesh`` forwards only a new message from a mapped callsign whose timestamp is known
+    and at most ``max_age_s`` old, at most ``aprs_to_mesh_per_min`` per route per minute.
+    """
+
+    aprs_to_mesh: bool = False
+    mesh_to_aprs: bool = False
+    allowed_channels: list[str] = []
+    max_age_s: int = Field(default=600, ge=30, le=86400)  # an inbound APRS message older is stale
+    aprs_to_mesh_per_min: int = Field(default=3, ge=1, le=60)  # per route token bucket
+
+    @field_validator("allowed_channels")
+    @classmethod
+    def _channels(cls, v: list[str]) -> list[str]:
+        out = [c.strip() for c in v]
+        if any(not c for c in out):
+            raise ValueError("[bridge.gateway] allowed_channels must not contain an empty name")
+        return out
+
+
 class BridgeConfig(BaseModel):
     # Forwarding is opt-in: nothing is relayed unless a route is listed here.
     routes: list[BridgeRoute] = []
     max_attempts: int = 3  # total send attempts per forwarded message
+    gateway: GatewayConfig = GatewayConfig()
+
+    @model_validator(mode="after")
+    def _public_routes_are_opted_in(self) -> BridgeConfig:
+        for r in self.routes:
+            mesh_to_aprs = (r.source, r.target) == ("mesh", "aprs")
+            if (r.channel or r.publish_direct_messages) and not mesh_to_aprs:
+                raise ValueError(
+                    "a bridge route's channel and publish_direct_messages only apply to "
+                    "mesh -> aprs routes"
+                )
+            if not mesh_to_aprs:
+                continue
+            if r.channel and r.publish_direct_messages:
+                raise ValueError("a bridge route has either a channel or publish_direct_messages")
+            if not r.channel and not r.publish_direct_messages:
+                raise ValueError(
+                    f"bridge route mesh -> aprs for {r.from_id} publishes the direct messages it "
+                    "relays on APRS: set publish_direct_messages = true on the route to say so "
+                    "(or channel = ... for a public channel's broadcasts)"
+                )
+            if not self.gateway.mesh_to_aprs:
+                raise ValueError(
+                    f"bridge route mesh -> aprs for {r.from_id} needs [bridge.gateway] "
+                    "mesh_to_aprs = true"
+                )
+            if r.channel and r.channel not in self.gateway.allowed_channels:
+                raise ValueError(
+                    f"bridge route channel {r.channel!r} is not in [bridge.gateway] "
+                    "allowed_channels: mesh text is never put on APRS from an unlisted channel"
+                )
+        return self
 
 
 class Config(BaseModel):
@@ -323,6 +400,22 @@ class Config(BaseModel):
     radio: RigctldConfig = RigctldConfig()
     aprsd: AprsdConfig = AprsdConfig()
     bridge: BridgeConfig = BridgeConfig()
+
+    @model_validator(mode="after")
+    def _gateway_needs_aprsd(self) -> Config:
+        gw = self.bridge.gateway
+        if gw.aprs_to_mesh and not self.aprsd.inbound:
+            raise ValueError("[bridge.gateway] aprs_to_mesh needs [aprsd] inbound = true")
+        if gw.mesh_to_aprs and not self.aprsd.enabled:
+            raise ValueError("[bridge.gateway] mesh_to_aprs needs [aprsd] enabled = true")
+        if self.aprsd.inbound and not gw.aprs_to_mesh:
+            dead = [r.from_id for r in self.bridge.routes if r.source == "aprs"]
+            if dead:
+                raise ValueError(
+                    f"bridge route(s) from APRS callsign(s) {', '.join(dead)} would never fire: "
+                    "with [aprsd] inbound = true they need [bridge.gateway] aprs_to_mesh = true"
+                )
+        return self
 
     @model_validator(mode="after")
     def _one_aprs_transport(self) -> Config:

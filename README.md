@@ -172,10 +172,44 @@ to_id = "SM0ABC-7"
   stays `sent` or `accepted`.
 - Every send carries an idempotency key, so a repeat of the same forward cannot send twice. The
   bridge does not yet retry failed forwards on its own.
-- APRSd accepts ASCII text only (up to 67 characters, none of `{ | ~`); anything else fails
-  with APRSd's validation error rather than being altered.
-- The request has a total deadline (`timeout`, default 5 s) and runs on the thread that received
-  the message, so a stalled APRSd delays mesh receive for up to that long.
+- APRS text is ASCII only, one line, up to 67 characters and none of `{ | ~`: a forward that
+  breaks this fails permanently **before** any request is made and is never altered. Gateway
+  forwards start with `[gw] <sender>: `, so the text itself gets 67 minus that prefix.
+- The request has a total deadline (`timeout`, default 5 s). Forwarding runs on its own worker
+  thread, so a stalled APRSd or mesh link never delays receive; the worker queue is bounded
+  (200). A message that does not fit is recorded as a failed delivery (`bridge queue full`) for
+  each matching route and counted in the sinks panel.
+
+### APRS <-> Meshtastic gateway (optional, off by default)
+
+`[bridge.gateway]` turns the bridge into an explicit gateway through APRSd, one direction at a
+time. All gates are decided in one place (`meshtop/gateway.py`) from facts the adapters report.
+
+```toml
+[bridge.gateway]
+aprs_to_mesh         = false   # needs [aprsd] inbound = true
+mesh_to_aprs         = false   # needs [aprsd] enabled = true
+allowed_channels     = []      # channel NAMES, as the device reports them
+max_age_s            = 600
+aprs_to_mesh_per_min = 3       # per route
+```
+
+- **APRS -> mesh:** a *new* message (not the first history listing; a later list while polling
+  counts) from a mapped callsign, with a trustworthy APRSd timestamp at most `max_age_s` old,
+  becomes a mesh DM to the mapped node, at most `aprs_to_mesh_per_min` per route (the rest are
+  dropped and counted). A message with a missing or invalid timestamp is shown, never forwarded.
+- **Mesh -> APRS** publishes mesh text on a public network, so each route opts in itself:
+  `channel = "<name>"` forwards that channel's *broadcasts* (the channel must be listed in
+  `allowed_channels`; the device must report it under that name, unencrypted or on the default
+  key, and not via MQTT; a packet with no channel field or on an unnamed channel never goes), or
+  `publish_direct_messages = true` forwards direct messages to this station from that node.
+- **Breaking change:** a plain `mesh -> aprs` route (no `channel`, no `publish_direct_messages`)
+  used to relay direct messages. It is now refused at load, and `mesh_to_aprs = true` (which
+  needs `[aprsd] enabled`, not `[tnc]`) is required for either kind of route.
+- A mapped mesh node or callsign is a **claim**, not an authentication: anyone who can transmit
+  on that channel or callsign can be forwarded. A forward starts with `[gw] ` and anything that
+  already does is never forwarded again (loop guard). `sent` on a gateway leg means only that the
+  target network accepted it; only APRSd's own ACK makes it `acked`.
 
 ### Encryption keys (PSK)
 

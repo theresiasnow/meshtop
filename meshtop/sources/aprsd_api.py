@@ -352,8 +352,11 @@ def _parse_route(obj: object) -> AprsdRoute | None:
 class AprsdInbound:
     """Follows APRSd's messages and events, read-only. Runs on its own daemon thread.
 
-    ``on_message(text_message, live)`` gets each inbound message once (``live`` is False for one
-    found by listing, True when it arrived as an event). ``on_settle(id, state, detail)`` reports
+    ``on_message(text_message, live)`` gets each inbound message once. ``live`` is False only for
+    a message found by the first listing after start (history); it is True for one that arrived as
+    an event and for a message a *later* list (polling, or after a resync) shows for the first
+    time: those are new to us, and the receiver judges their age. ``on_settle(id, state, detail)``
+    reports
     the final state of an outbound message: ``state`` is ACKED for APRSd's ``acked`` and FAILED
     for ``rejected``/``expired``/``failed`` (``detail`` is APRSd's word). It returns True when it
     used the report; a report nobody used is offered again when the message is listed again.
@@ -390,6 +393,7 @@ class AprsdInbound:
         self._callsign = ""
         self._routes: dict[str, AprsdRoute] = {}
         self._synced = False  # the list has been read; events continue from _last_id
+        self._listed = False  # the first (history) listing has completed
         self._last_id = 0  # highest event id seen (or implied by a listed message's rev)
         self._failures = 0
         self._stream_failures = 0
@@ -497,12 +501,13 @@ class AprsdInbound:
         for obj in reversed(msgs):  # the API lists newest first
             msg = _parse_message(obj)
             if msg is not None:
-                self._handle(msg, live=False)
+                self._handle(msg, live=self._listed)
             rev = obj.get("rev") if isinstance(obj, dict) else None
             if isinstance(rev, int) and not isinstance(rev, bool) and 0 < rev < _MAX_EVENT_ID:
                 top = max(top, rev)
         self._last_id = resume_from if resume_from is not None else max(self._last_id, top)
         self._synced = True
+        self._listed = True
         self._failures = 0
         if self._routes_cap:
             self._refresh_routes()

@@ -6,7 +6,7 @@ Only fake adapters are used — nothing here can transmit on RF.
 import pytest
 from pydantic import ValidationError
 
-from meshtop.bridge import DeliveryState, MessageBridge
+from meshtop.bridge import GW_MARK, DeliveryState, MessageBridge
 from meshtop.config import BridgeConfig, BridgeRoute
 from meshtop.sources.meshtastic import TextMessage
 
@@ -27,11 +27,15 @@ class _FakeSender:
 
 
 def _route(source="mesh", target="aprs", from_id=NODE_A, to_id="SM0ABC-9") -> dict:
-    return {"source": source, "target": target, "from_id": from_id, "to_id": to_id}
+    route = {"source": source, "target": target, "from_id": from_id, "to_id": to_id}
+    if (source, target) == ("mesh", "aprs"):  # publishes on APRS: the route has to say so
+        route["publish_direct_messages"] = True
+    return route
 
 
 def _bridge(routes, senders=None, **kw) -> tuple[MessageBridge, dict]:
     senders = senders if senders is not None else {"mesh": _FakeSender(), "aprs": _FakeSender()}
+    kw.setdefault("gateway", {"mesh_to_aprs": True})
     cfg = BridgeConfig(routes=routes, **kw)
     return MessageBridge(cfg, senders, local_ids=lambda: LOCAL), senders
 
@@ -57,7 +61,8 @@ def test_forwards_to_route_destination_not_sender():
     bridge, s = _bridge([_route()])
     [d] = bridge.route(_mesh("ping"))
     assert d.state is DeliveryState.SENT
-    assert s["aprs"].sent == [("SM0ABC-9", f"{NODE_A}: ping")]  # dest is route.to_id
+    # dest is route.to_id; a route that publishes on APRS carries the gateway loop marker
+    assert s["aprs"].sent == [("SM0ABC-9", f"{GW_MARK}{NODE_A}: ping")]
 
 
 def test_unmapped_sender_not_forwarded():
@@ -81,7 +86,7 @@ def test_aprs_message_for_other_station_not_forwarded():
 
 
 def test_unknown_local_identity_fails_closed():
-    cfg = BridgeConfig(routes=[_route()])
+    cfg = BridgeConfig(routes=[_route()], gateway={"mesh_to_aprs": True})
     s = {"aprs": _FakeSender()}
     bridge = MessageBridge(cfg, s, local_ids=lambda: {"mesh": set()})
     bridge.route(_mesh())
@@ -173,7 +178,7 @@ def test_missing_adapter_is_a_failure():
 def test_retry_after_reconnect_then_ack():
     seen = []
     sender = _FakeSender(fail=True)
-    cfg = BridgeConfig(routes=[_route()])
+    cfg = BridgeConfig(routes=[_route()], gateway={"mesh_to_aprs": True})
     bridge = MessageBridge(
         cfg, {"aprs": sender}, lambda: LOCAL, on_delivery=lambda d: seen.append(d.state)
     )
@@ -244,7 +249,7 @@ def test_js8_band_activity_is_not_addressed_to_us():
 def test_routes_survive_config_roundtrip(tmp_path):
     from meshtop.config import Config, load_config, save_config
 
-    cfg = Config(bridge=BridgeConfig(routes=[_route()]))
+    cfg = Config(bridge=BridgeConfig(routes=[_route(target="js8call")]))
     path = tmp_path / "c.toml"
     save_config(cfg, path)
     assert load_config(path).bridge.routes == cfg.bridge.routes
