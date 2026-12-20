@@ -1174,3 +1174,21 @@ def test_first_save_without_a_config_file_writes_the_defaults_target(tui_cwd, mo
     src = seen["src"]
     assert (src.type, src.port) == ("none", "COM3")  # the defaults, not serial / COM5
     assert "Friends" in src.lora.channels
+
+
+def test_invalid_config_prints_short_errors_not_a_traceback(tmp_path, monkeypatch):
+    # The autouse fixture lifts the retry_delay floor for this file: restore it for this test.
+    monkeypatch.setattr("meshtop.config.MIN_RETRY_DELAY", 0.5)
+    path = tmp_path / "meshtop.toml"
+    path.write_text(
+        "[nmea_server]\nport = 70000\n[source]\nconnect_attempts = 0\nretry_delay = 0.1\n",
+        encoding="utf-8",
+    )
+    result = CliRunner().invoke(cli.app, ["--config", str(path), "--no-tui"])
+    assert result.exit_code == 2
+    assert isinstance(result.exception, SystemExit)  # a clean exit, not an uncaught error
+    assert result.stdout == ""  # errors go to stderr only
+    lines = result.stderr.splitlines()
+    assert len(lines) == 3 and all(line.startswith("config error:") for line in lines)
+    for key in ("nmea_server.port", "source.connect_attempts", "source.retry_delay"):
+        assert any(key in line for line in lines), key
