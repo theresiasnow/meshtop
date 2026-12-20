@@ -1,21 +1,25 @@
-"""Message bridge: relays direct messages between transports over explicit routes.
+"""Message bridge: relays messages between transports over explicit routes.
 
 Forwarding is opt-in and fail-closed:
 
 * nothing is relayed unless a ``[[bridge.routes]]`` entry matches the sender;
-* only messages addressed *directly to this station* are relayed — broadcasts,
-  group traffic and mail overheard for other stations are never forwarded;
+* a plain route relays only messages addressed *directly to this station*; broadcasts, group
+  traffic and mail overheard for other stations are never forwarded by it;
+* the one exception is a gateway route: a mesh -> APRS route that names a public ``channel`` takes
+  that channel's broadcasts (and only those), and a mesh -> APRS route without a channel takes
+  direct messages only with ``publish_direct_messages = true``. Both need
+  ``[bridge.gateway] mesh_to_aprs = true``;
 * the destination is the route's fixed, validated ``to_id`` (never the sender);
 * every forward is tracked as a ``Delivery`` (queued / sent / accepted / failed / acked).
 
-Gateway forwards (the opt-in APRS <-> mesh gateway, see ``GatewayConfig``) add:
+Every gateway gate (direction, broadcast and channel checks, live-only, age, loop marker, rate
+limit) is decided in one place, :class:`meshtop.gateway.GatewayPolicy`, from facts the adapters
+report; the bridge asks it once per (message, route) and does nothing else about the gateway.
 
-* mesh -> APRS only carries broadcasts on an allowlisted channel from a mapped node, never a
-  direct message; APRS -> mesh only carries what the caller marks as a gateway message;
-* each forward is one leg with its own state: ``SENT`` means the *target* network accepted it,
-  nothing is inferred about the other network, and only the target's own ACK makes it ``ACKED``;
-* the forwarded text starts with ``GW_MARK`` and anything that starts with it is never forwarded
-  again, so two gateways (or an echo) cannot ping-pong a message.
+A gateway forward is one leg with its own state: ``SENT`` means the *target* network accepted it,
+nothing is inferred about the other network, and only the target's own ACK makes it ``ACKED``.
+Its text starts with ``GW_MARK`` and anything that starts with it is never forwarded again, so
+two gateways (or an echo) cannot ping-pong a message.
 """
 
 from __future__ import annotations
@@ -33,6 +37,7 @@ from typing import Any, Protocol, runtime_checkable
 from loguru import logger
 
 from meshtop.config import BridgeConfig, BridgeRoute, normalize_address
+from meshtop.gateway import GW_MARK, GatewayFacts, GatewayPolicy, facts_for
 from meshtop.sources.meshtastic import TextMessage
 
 _DEDUP_WINDOW_S = 60.0  # same sender+text without a protocol id
@@ -40,7 +45,7 @@ _ECHO_WINDOW_S = 600.0  # how long our own outbound text is remembered for loop 
 _MAX_TRACKED = 2000
 _MAX_BODY = {"aprs": 67, "mesh": 200}  # APRS message text / Meshtastic payload bytes
 _MAX_EARLY = 200  # remote final states that arrived before the delivery knew its remote id
-GW_MARK = "[gw] "  # loop marker: a message that starts with it was already forwarded by a gateway
+_APRS_FORBIDDEN = frozenset("{|~")  # APRS message text may not contain these
 
 
 class Sender(Protocol):
@@ -126,13 +131,6 @@ class Delivery:
             return f"{self.state} ({self.remote_state})"
         return str(self.state)
 
-    gateway: bool = False  # forwarded by the opt-in gateway (marked, loop-protected)
-
-    @property
-    def leg(self) -> str:
-        """The leg this delivery tracks: the network that must accept it, never the source's."""
-        return self.route.target
-
 
 def _digest(text: str) -> str:
     return hashlib.sha256(text.encode("utf-8", errors="replace")).hexdigest()
@@ -151,8 +149,10 @@ class MessageBridge:
         senders: dict[str, Any],
         local_ids: Callable[[], dict[str, set[str]]] | None = None,
         on_delivery: Callable[[Delivery], None] | None = None,
+        on_rate_drop: Callable[[], None] | None = None,
     ) -> None:
         self._cfg = config
+        self.policy = GatewayPolicy(config.gateway, on_rate_drop=on_rate_drop)
         self._senders = senders
         self._local_ids = local_ids or (dict)
         self._on_delivery = on_delivery
@@ -165,31 +165,62 @@ class MessageBridge:
 
     # ------------------------------------------------------------------ public
 
-    def route(self, msg: TextMessage, *, gateway: bool = False) -> list[Delivery]:
+    def has_route_for(self, msg: TextMessage) -> bool:
+        """True if a configured route names this message's sender (cheap; decides nothing)."""
+        return bool(self._matching_routes(msg))
+
+    def route(self, msg: TextMessage, facts: GatewayFacts | None = None) -> list[Delivery]:
         """Called for every incoming message. Returns the deliveries it created.
 
-        ``gateway`` says the caller already checked the gateway's own gates (direction enabled,
-        message live and fresh) for a message from APRSd.
+        ``facts`` are what the adapter knows about the message (see ``meshtop.gateway``); a mesh
+        message reads its own when none are given.
         """
         routes = self._matching_routes(msg)
         if not routes:
             return []
+        facts = facts or facts_for(msg)
         if self._addressed_to_us(msg):
-            use = [r for r in routes if not r.channel]  # a direct message: never a channel route
-        elif self._public_channel_post(msg):
-            use = [r for r in routes if r.channel == msg.channel]
-            gateway = True
+            candidates = [r for r in routes if not r.channel]  # never a channel route
+        elif facts.is_broadcast:
+            candidates = [r for r in routes if r.channel]  # only a channel route takes these
         else:
-            logger.debug(f"Bridge: {msg.source_type} message from {msg.from_id} not direct")
+            candidates = []
+        if not candidates:
+            logger.debug(f"Bridge: {msg.source_type} message from {msg.from_id} not forwardable")
             return []
+        use = []
+        for r in candidates:
+            why = self.policy.decide(r, msg, facts)
+            if why is None:
+                use.append(r)
+            else:
+                logger.debug(f"Bridge: not forwarding {msg.msg_id or '?'} on {r.target}: {why}")
         if not use:
-            return []
-        if gateway and msg.text.startswith(GW_MARK):
-            logger.debug(f"Bridge: not forwarding a gateway message from {msg.from_id} again")
             return []
         if self._is_echo(msg) or not self._first_seen(msg):
             return []
-        return [self._forward(msg, r, gateway) for r in use]
+        return [self._forward(msg, r, GatewayPolicy.is_gateway(r, facts)) for r in use]
+
+    def record_drop(self, msg: TextMessage, reason: str) -> list[Delivery]:
+        """A message the runtime could not hand to the bridge: one FAILED, never-retried delivery
+        per matching route, so the drop shows in the delivery log. Decides nothing else."""
+        out = []
+        for r in self._matching_routes(msg):
+            d = Delivery(
+                id=next(self._counter),
+                route=r,
+                origin_id=msg.from_id,
+                msg_id=msg.msg_id,
+                body="",
+                state=DeliveryState.FAILED,
+                attempts=self._cfg.max_attempts,
+                error=reason,
+            )
+            with self._lock:
+                self.deliveries.append(d)
+            self._notify(d)
+            out.append(d)
+        return out
 
     def retry_failed(self) -> list[Delivery]:
         """Re-attempt failed deliveries that have attempts left (e.g. once reconnected)."""
@@ -251,17 +282,6 @@ class MessageBridge:
             return []
         return [r for r in self._cfg.routes if r.source == msg.source_type and r.from_id == sender]
 
-    def _public_channel_post(self, msg: TextMessage) -> bool:
-        """A broadcast on a channel the operator allowlisted for APRS, with the direction on."""
-        gw = self._cfg.gateway
-        return (
-            gw.mesh_to_aprs
-            and msg.source_type == "mesh"
-            and msg.to_id == "broadcast"  # a direct message (any other id) is never one
-            and bool(msg.channel)
-            and msg.channel in gw.allowed_channels
-        )
-
     def _addressed_to_us(self, msg: TextMessage) -> bool:
         mine = self._local_ids().get(msg.source_type, set())
         try:
@@ -314,7 +334,7 @@ class MessageBridge:
                 break
             table.popitem(last=False)
 
-    def _forward(self, msg: TextMessage, route: BridgeRoute, gateway: bool = False) -> Delivery:
+    def _forward(self, msg: TextMessage, route: BridgeRoute, gateway: bool) -> Delivery:
         body = f"{GW_MARK if gateway else ''}{msg.from_id}: {msg.text}"
         d = Delivery(
             id=next(self._counter),
@@ -322,7 +342,6 @@ class MessageBridge:
             origin_id=msg.from_id,
             msg_id=msg.msg_id,
             body=body,
-            gateway=gateway,
         )
         with self._lock:
             self.deliveries.append(d)
@@ -341,11 +360,21 @@ class MessageBridge:
             d.attempts = self._cfg.max_attempts  # it already left: never send it again
             d.error = f"the {d.route.target} network reports the message {detail or 'failed'}"
 
+    def _check_aprs_text(self, d: Delivery) -> None:
+        """APRS text is ASCII, one line, without ``{ | ~``: refuse here, with no request to APRSd,
+        rather than let it answer with a validation error or alter the text."""
+        body = d.body
+        if not all(" " <= c <= "~" for c in body) or _APRS_FORBIDDEN & set(body):
+            d.attempts = self._cfg.max_attempts  # retrying cannot change the text
+            raise ValueError("text not valid for APRS (ASCII only, one line, none of { | ~)")
+
     def _attempt(self, d: Delivery) -> None:
         target = d.route.target
         d.attempts += 1
         ref = None
         try:
+            if target == "aprs":
+                self._check_aprs_text(d)
             limit = _MAX_BODY.get(target)
             size = len(d.body.encode("utf-8")) if target == "mesh" else len(d.body)
             if limit and size > limit:

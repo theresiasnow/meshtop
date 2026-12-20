@@ -43,6 +43,12 @@ class ConsoleListener(Listener):
         detail = f": {escape(status.detail)}" if status.detail else ""
         console.print(f"[cyan]APRSD[/] {escape(status.state)}{detail}")
 
+    def on_bridge_dropped(self, queue_dropped: int, rate_dropped: int) -> None:
+        console.print(
+            f"[yellow]BRIDGE[/] dropped messages: queue full {queue_dropped}, "
+            f"rate limit {rate_dropped}"
+        )
+
     def on_delivery(self, d) -> None:
         console.print(
             f"[cyan]BRIDGE[/] #{d.id} {d.route.source}->{d.route.target} {escape(d.label)}"
@@ -94,6 +100,9 @@ class TuiListener(Listener):
 
     def on_delivery(self, d) -> None:
         self._app.on_delivery(d)
+
+    def on_bridge_dropped(self, queue_dropped: int, rate_dropped: int) -> None:
+        self._app.on_bridge_dropped(queue_dropped, rate_dropped)
 
     def on_js8call_status(self, connected: bool) -> None:
         self._app.on_js8call_status(connected)

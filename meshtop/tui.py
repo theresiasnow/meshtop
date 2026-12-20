@@ -267,6 +267,7 @@ class SinksPanel(Static):
         js8call_enabled: bool = False,
         js8call_connected: bool = False,
         aprsd_state: str | None = None,
+        bridge_dropped: tuple[int, int] = (0, 0),
     ) -> None:
         txt = Text()
 
@@ -327,6 +328,15 @@ class SinksPanel(Static):
         if aprsd_state is not None:
             # Only "live" is live data: polling is fresh but slower, anything else is stale.
             row(aprsd_state in ("live", "polling"), "APRSd", "http", aprsd_state)
+        queue_dropped, rate_dropped = bridge_dropped
+        if queue_dropped or rate_dropped:  # messages the bridge refused to carry: never silent
+            row(
+                False,
+                "Bridge",
+                "drops",
+                f"{queue_dropped + rate_dropped} dropped",
+                f"queue full {queue_dropped}, rate limit {rate_dropped}",
+            )
 
         self.update(txt)
 
@@ -798,6 +808,11 @@ class MeshtopApp(App[None]):
             super().__init__()
             self.status = status
 
+    class BridgeDropped(Message):
+        def __init__(self, queue_dropped: int, rate_dropped: int) -> None:
+            super().__init__()
+            self.counts = (queue_dropped, rate_dropped)
+
     class DeliveryChanged(Message):
         def __init__(self, d) -> None:
             super().__init__()
@@ -841,6 +856,7 @@ class MeshtopApp(App[None]):
         self._tnc_connected = False
         self._js8call_connected = False
         self._aprsd_state: str | None = "connecting" if cfg.aprsd.inbound else None
+        self._bridge_dropped = (0, 0)
         self._radio_status: RadioStatus | None = None
         self._rigctld_connected = False
         # node_id -> NodeInfo, insertion order = heard order
@@ -945,6 +961,7 @@ class MeshtopApp(App[None]):
             js8call_enabled=self._cfg.js8call.enabled,
             js8call_connected=self._js8call_connected,
             aprsd_state=self._aprsd_state,
+            bridge_dropped=self._bridge_dropped,
         )
 
     # ── Thread-safe callbacks (post non-blocking messages to the event loop) ──
@@ -987,6 +1004,9 @@ class MeshtopApp(App[None]):
 
     def on_delivery(self, d) -> None:
         self.post_message(MeshtopApp.DeliveryChanged(d))
+
+    def on_bridge_dropped(self, queue_dropped: int, rate_dropped: int) -> None:
+        self.post_message(MeshtopApp.BridgeDropped(queue_dropped, rate_dropped))
 
     # ── Message handlers (run on the event loop) ──────────────────────────────
 
@@ -1034,6 +1054,10 @@ class MeshtopApp(App[None]):
 
     def on_meshtop_app_aprsd_status_received(self, msg: AprsdStatusReceived) -> None:
         self._aprsd_state = msg.status.state
+        self._refresh_sinks()
+
+    def on_meshtop_app_bridge_dropped(self, msg: BridgeDropped) -> None:
+        self._bridge_dropped = msg.counts
         self._refresh_sinks()
 
     def on_meshtop_app_delivery_changed(self, msg: DeliveryChanged) -> None:

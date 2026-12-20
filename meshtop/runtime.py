@@ -23,6 +23,7 @@ from loguru import logger
 
 from meshtop.bridge import MessageBridge
 from meshtop.config import Config
+from meshtop.gateway import GatewayFacts, mesh_facts
 from meshtop.local_fix import LocalFixGate
 from meshtop.position import Position
 from meshtop.sinks.aprs import AprsSink
@@ -35,7 +36,6 @@ _MAX_RECONNECT_CYCLES = 10  # consecutive auto-reconnect cycles before giving up
 _RECONNECT_BACKOFF_CAP = 300.0  # seconds; ceiling for the pre-cycle backoff delay
 _STABLE_LINK_SECS = 60.0  # a link up this long resets the reconnect-cycle counter
 _BRIDGE_QUEUE = 200  # messages waiting for the bridge worker; beyond this they are dropped
-_FUTURE_SKEW_S = 60.0  # an inbound APRS timestamp further ahead than this is not trusted
 
 
 def friendly_error(exc: Exception) -> str:
@@ -86,6 +86,7 @@ class Listener:
     def on_rigctld_connected(self, connected: bool) -> None: ...
     def on_delivery(self, delivery) -> None: ...
     def on_aprsd_status(self, status) -> None: ...
+    def on_bridge_dropped(self, queue_dropped: int, rate_dropped: int) -> None: ...
 
 
 def build_source(
@@ -283,6 +284,7 @@ class Runtime:
             senders,
             local_ids=lambda: self._local_ids,
             on_delivery=self._on_delivery,
+            on_rate_drop=self._on_bridge_dropped,
         )
 
     # ------------------------------------------------------------------ views
@@ -344,10 +346,17 @@ class Runtime:
             lines.append(f"bridge routes: {len(cfg.bridge.routes)}")
         gw = cfg.bridge.gateway
         if gw.aprs_to_mesh:
-            lines.append(f"gateway APRS -> mesh ON (messages up to {gw.max_age_s}s old)")
+            lines.append(
+                f"gateway APRS -> mesh ON (new messages up to {gw.max_age_s}s old, "
+                f"{gw.aprs_to_mesh_per_min}/min per route)"
+            )
         if gw.mesh_to_aprs:
-            ch = ", ".join(gw.allowed_channels)
-            lines.append(f"gateway mesh -> APRS ON for broadcasts on channel(s): {ch}")
+            ch = ", ".join(gw.allowed_channels) or "none"
+            direct = sum(1 for r in cfg.bridge.routes if r.publish_direct_messages)
+            lines.append(
+                f"gateway mesh -> APRS ON: broadcasts on channel(s) {ch}; "
+                f"{direct} route(s) publish direct messages"
+            )
         lora = cfg.source.lora
         if lora.observe:
             lines.append(f"MQTT observer: {lora.broker}:{lora.port}")
@@ -651,45 +660,51 @@ class Runtime:
 
     def _on_text(self, m) -> None:
         self._emit("on_text", m)
-        self._enqueue(m)
+        self._enqueue(m, mesh_facts(m) if m.source_type == "mesh" else None)
 
-    def _enqueue(self, m, gateway: bool = False) -> None:
+    def _enqueue(self, m, facts: GatewayFacts | None = None) -> None:
         """Hand a message to the bridge worker. Never blocks: a source's receive callback must
-        not wait for a slow sender (APRSd down, a stalled mesh link)."""
-        if not self.cfg.bridge.routes:
+        not wait for a slow sender (APRSd down, a stalled mesh link). Only a message a route names
+        is queued, so unrelated traffic can not crowd out one that matters; one the full queue
+        refuses is recorded as a failed delivery for each matching route (visible in the log)."""
+        if not self.bridge.has_route_for(m):
             return
         try:
-            self._bridge_q.put_nowait((m, gateway))
+            self._bridge_q.put_nowait((m, facts))
         except queue.Full:
             self.bridge_dropped += 1
             logger.warning(f"bridge queue full: dropped a message from {m.from_id}")
+            self.bridge.record_drop(m, "bridge queue full")
+            self._on_bridge_dropped()
+
+    def _on_bridge_dropped(self) -> None:
+        self._emit("on_bridge_dropped", self.bridge_dropped, self.bridge.policy.rate_dropped)
 
     def _bridge_worker(self) -> None:
         while not self._stopping.is_set():
             try:
-                m, gateway = self._bridge_q.get(timeout=0.5)
+                m, facts = self._bridge_q.get(timeout=0.5)
             except queue.Empty:
                 continue
             try:
-                self.bridge.route(m, gateway=gateway)
+                self.bridge.route(m, facts)
             except Exception as exc:  # one bad message must not end forwarding
                 logger.warning(f"bridge failed on a message from {m.from_id}: {exc}")
 
     def _on_aprsd_message(self, m, live: bool) -> None:
-        """An inbound APRS message from APRSd: always shown; forwarded to the mesh only through
-        the opt-in gateway, and only if it arrived live, is fresh and names a mapped sender."""
+        """An inbound APRS message from APRSd: always shown. The adapter only reports facts about
+        it; whether it may cross to the mesh is decided by the bridge's gateway policy."""
         self._emit("on_text", m)
-        gw = self.cfg.bridge.gateway
-        if not gw.aprs_to_mesh:
-            return
-        if not live:
-            logger.debug(f"gateway: not forwarding {m.msg_id} (found by listing, not live)")
-            return
         age = (datetime.now(UTC) - m.timestamp).total_seconds()
-        if age > gw.max_age_s or age < -_FUTURE_SKEW_S:
-            logger.info(f"gateway: not forwarding {m.msg_id} (timestamp {age:.0f}s from now)")
-            return
-        self._enqueue(m, gateway=True)
+        self._enqueue(
+            m,
+            GatewayFacts(
+                from_aprsd=True,
+                live=live,
+                age_known=m.timestamp_known,
+                age_s=age if m.timestamp_known else 0.0,
+            ),
+        )
 
     def _on_aprsd_status(self, status) -> None:
         if status.callsign:

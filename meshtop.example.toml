@@ -97,37 +97,61 @@ port          = 4532                # rigctld default port (hamlib)
 poll_interval = 5                   # status poll in seconds
 
 # ── Message bridge ────────────────────────────────────────────────────────────
-# Forwarding is OFF unless routes are listed. Each route relays *direct* messages
-# (never broadcasts / group traffic / mail for other stations) from one sender to one
-# fixed destination. transports: "mesh" (!xxxxxxxx node id), "aprs", "js8call" (callsigns).
+# Forwarding is OFF unless routes are listed. A plain route relays *direct* messages (never
+# broadcasts / group traffic / mail for other stations) from one sender to one fixed destination.
+# transports: "mesh" (!xxxxxxxx node id), "aprs", "js8call" (callsigns).
+# BREAKING (was allowed before): a mesh -> aprs route no longer works as a plain direct-message
+# route. It publishes mesh text on the public APRS network, so it now needs an explicit opt-in on
+# the route (publish_direct_messages = true, or channel = ... below) AND
+# [bridge.gateway] mesh_to_aprs = true (which needs [aprsd] enabled = true: no [tnc] sender).
+# A config with a plain mesh -> aprs route is refused at load.
 [bridge]
 max_attempts = 3                    # send attempts per forwarded message
-# [[bridge.routes]]
+# [[bridge.routes]]                  # a plain route: direct messages from one node to JS8Call
 # source  = "mesh"
 # from_id = "!a1b2c3d4"             # sender on the source transport
-# target  = "aprs"
-# to_id   = "N0CALL-9"              # destination on the target transport
+# target  = "js8call"
+# to_id   = "N0CALL"                # destination on the target transport
 
 # ── APRS <-> Meshtastic gateway (through APRSd) ───────────────────────────────
 # Opt-in, per direction, both OFF by default. It uses the APRSd API only: no APRS code and no
 # TNC session here. Origin network and id travel with every forward, a forwarded text starts
 # with "[gw] " and is never forwarded again (loop guard), and each forward is one leg whose
 # state is the TARGET network's: "sent" never means the other side received it.
-#   aprs_to_mesh  needs [aprsd] inbound = true. A LIVE (not listed/history), fresh message from
-#                 a mapped callsign (route source = "aprs") becomes a mesh DM to the mapped node.
+# A mapped identity is a CLAIM, not an authentication: a mesh sender on a channel, and a callsign
+# on APRS, can be spoofed by anyone who can transmit. Map only senders you accept that for.
+#   aprs_to_mesh  needs [aprsd] inbound = true. A NEW (not the first history listing) message
+#                 from a mapped callsign (route source = "aprs") becomes a mesh DM to the mapped
+#                 node, only if APRSd gave a trustworthy timestamp, at most max_age_s old (and not
+#                 from the future), at most aprs_to_mesh_per_min per route; excess is dropped and
+#                 counted. A message with no valid timestamp is shown but never forwarded.
 #   mesh_to_aprs  needs [aprsd] enabled = true (its route, ack and TX gating apply; there is no
-#                 implicit RF). Only BROADCASTS on a channel in allowed_channels (default: none)
-#                 from a mapped node (a route with channel = ...). Direct messages and other
-#                 channels never go. Listing a channel says it is fit for public APRS.
+#                 implicit RF). Two kinds of route, each opted in on the route itself:
+#                 channel = "<name>"  broadcasts on that channel, which must be listed in
+#                                     allowed_channels BY NAME and which the device must report
+#                                     under that name, unencrypted or on the default key and not
+#                                     via MQTT. A packet on an unnamed or unknown channel never
+#                                     goes. Listing a channel says it is fit for public APRS.
+#                 publish_direct_messages = true  direct messages to this station from the node.
+#                 The text becomes "[gw] <from>: <text>": APRS allows 67 characters, ASCII only,
+#                 one line, none of { | ~, so the text itself gets 67 minus that prefix
+#                 (51 for a node id). Anything else fails (permanently) without a request.
 [bridge.gateway]
-aprs_to_mesh     = false
-mesh_to_aprs     = false
-allowed_channels = []               # e.g. ["2"]: channel index as the device reports it
-max_age_s        = 600              # an inbound APRS message older than this is not forwarded
-# [[bridge.routes]]                  # mesh -> aprs, a public channel broadcast from one node
+aprs_to_mesh         = false
+mesh_to_aprs         = false
+allowed_channels     = []           # channel NAMES as the device reports them, e.g. ["Public"]
+max_age_s            = 600          # an inbound APRS message older than this is not forwarded
+aprs_to_mesh_per_min = 3            # per-route cap on APRS -> mesh forwards (token bucket)
+# [[bridge.routes]]                  # mesh -> aprs: a public channel's broadcasts from one node
 # source  = "mesh"
 # from_id = "!a1b2c3d4"
-# channel = "2"                     # must be in allowed_channels
+# channel = "Public"                # must be in allowed_channels
+# target  = "aprs"
+# to_id   = "SM0ABC-7"
+# [[bridge.routes]]                  # mesh -> aprs: direct messages PUBLISHED on APRS (opt-in)
+# source  = "mesh"
+# from_id = "!a1b2c3d4"
+# publish_direct_messages = true
 # target  = "aprs"
 # to_id   = "SM0ABC-7"
 # [[bridge.routes]]                  # aprs -> mesh: that callsign's messages to this station

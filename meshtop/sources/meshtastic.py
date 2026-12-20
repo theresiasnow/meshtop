@@ -57,6 +57,12 @@ class TextMessage:
     # source gave none, or none that can be trusted. Anything that judges freshness must fail
     # closed on it.
     timestamp_known: bool = True
+    # Gateway facts, filled by the source that can know them; the defaults mean "unknown" and
+    # fail closed. ``channel_name`` is the device's current name for the channel the packet
+    # arrived on, ``channel_public`` that it reports it unencrypted or on the default key.
+    channel_name: str = ""
+    channel_public: bool = False
+    via_mqtt: bool = False  # the packet reached the device through an MQTT gateway
 
 
 @dataclass
@@ -271,6 +277,7 @@ class MeshtasticSource:
             channel=channel,
             source_type="mqtt",
             msg_id=str(packet.id) if packet.id else "",
+            via_mqtt=True,
         )
         logger.info(f"Text [{from_id} -> {to_id}] ch={channel!r} ({len(text)} chars)")
         self._on_text(msg)

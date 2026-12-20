@@ -119,6 +119,24 @@ def _nid(node_int: int) -> str:
     return f"!{node_int:08x}"
 
 
+def device_channel(iface: Any, index: Any) -> tuple[str, bool]:
+    """(name, public) of the channel at ``index`` in the device's own channel table, as it is now.
+
+    ``public`` is True only when the device reports the channel unencrypted or on the default
+    key. Anything unknown gives ``("", False)``: the gateway then refuses the message.
+    """
+    from meshtop.config import _EXPANDED_DEFAULT_KEY
+
+    try:
+        for ch in iface.localNode.channels:
+            if ch.index == index and ch.role != 0:  # 0 = DISABLED
+                psk = bytes(ch.settings.psk)
+                return str(ch.settings.name), psk in (b"", b"\x01", _EXPANDED_DEFAULT_KEY)
+    except Exception as e:
+        logger.debug(f"channel table unavailable: {type(e).__name__}")
+    return "", False
+
+
 def decode_packet(
     packet: dict,
     on_position: Callable | None,
@@ -128,8 +146,12 @@ def decode_packet(
     on_traceroute: Callable | None = None,
     node_filter: str = "",
     source_tag: str = "",
+    iface: Any = None,
 ) -> None:
-    """Decode one meshtastic packet dict and call the appropriate callback."""
+    """Decode one meshtastic packet dict and call the appropriate callback.
+
+    ``iface`` (the meshtastic interface the packet came from) lets a text message carry the
+    channel facts the gateway needs; without it they stay unknown."""
     from_int = packet.get("from", 0)
     from_id = _nid(from_int)
 
@@ -149,7 +171,7 @@ def decode_packet(
         elif portnum == "NODEINFO_APP" and on_nodeinfo:
             _node(decoded.get("user", {}), from_id, packet, on_nodeinfo)
         elif portnum == "TEXT_MESSAGE_APP" and on_text:
-            _txt(decoded, packet, from_id, on_text)
+            _txt(decoded, packet, from_id, on_text, iface)
         elif portnum == "TRACEROUTE_APP" and on_traceroute:
             _trace(decoded, from_id, on_traceroute, source_tag)
     except Exception as e:
@@ -224,10 +246,24 @@ def _trace(decoded: dict, from_id: str, cb: Callable, tag: str) -> None:
     cb(TraceRoute(from_id=from_id, route=route))
 
 
-def _txt(decoded: dict, packet: dict, from_id: str, cb: Callable) -> None:
+def _txt(decoded: dict, packet: dict, from_id: str, cb: Callable, iface: Any = None) -> None:
     to_int = packet.get("to", 0xFFFFFFFF)
     to_id = "broadcast" if to_int == 0xFFFFFFFF else _nid(to_int)
     text = decoded.get("text", "")
     channel = str(packet.get("channel", 0))
     msg_id = str(packet["id"]) if packet.get("id") else ""
-    cb(TextMessage(from_id=from_id, to_id=to_id, text=text, channel=channel, msg_id=msg_id))
+    # A packet with no ``channel`` key is not assumed to be the primary channel: its name stays
+    # unknown, so the gateway never forwards it.
+    name, public = device_channel(iface, packet["channel"]) if "channel" in packet else ("", False)
+    cb(
+        TextMessage(
+            from_id=from_id,
+            to_id=to_id,
+            text=text,
+            channel=channel,
+            msg_id=msg_id,
+            channel_name=name,
+            channel_public=public,
+            via_mqtt=packet.get("viaMqtt") is True,
+        )
+    )

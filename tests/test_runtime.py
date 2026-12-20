@@ -616,9 +616,16 @@ def test_active_summary_mentions_observer_and_routes():
     cfg.bridge = cfg.bridge.model_validate(
         {
             "routes": [
-                {"source": "mesh", "target": "aprs", "from_id": LOCAL, "to_id": "N0CALL"},
+                {
+                    "source": "mesh",
+                    "target": "aprs",
+                    "from_id": LOCAL,
+                    "to_id": "N0CALL",
+                    "publish_direct_messages": True,
+                },
                 {"source": "aprs", "target": "mesh", "from_id": "N0CALL", "to_id": OTHER},
-            ]
+            ],
+            "gateway": {"mesh_to_aprs": True},
         }
     )
     lines = Runtime(cfg).active_summary()
