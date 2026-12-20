@@ -1,3 +1,17 @@
+## v0.9.0 (2026-12-20)
+
+### BREAKING CHANGE
+
+- [nmea_server].enabled and [gpsd].enabled now default to false
+(they were true), and [tnc].beacon_interval now defaults to 0 (it was 600).
+To keep the old behaviour set enabled = true under [nmea_server] and [gpsd],
+and beacon_interval = 600 under [tnc]. Configs that already set these keys are
+unchanged.
+
+### Fix
+
+- **config**: make NMEA, gpsd and TNC beaconing opt-in (#49)
+
 ## v0.8.6 (2026-12-19)
 
 ### Fix
