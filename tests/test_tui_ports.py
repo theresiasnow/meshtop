@@ -30,10 +30,12 @@ def test_status_rows_show_configured_ports():
     gpsd = GpsdSink(GpsdConfig(enabled=True, port=22947))
     rigtop = RigtopSink(RigtopConfig(enabled=True, port=20111))
 
-    text = _render(nmea, gpsd, rigtop)
+    rows = {}
+    for line in _render(nmea, gpsd, rigtop).splitlines():
+        for label in ("NMEA srv", "gpsd", "rigtop"):
+            if label in line:
+                rows[label] = line.rstrip()
 
-    assert ":20110" in text
-    assert ":22947" in text
-    assert ":20111" in text
-    for default in (":10110", ":2947 ", ":10111"):
-        assert default not in text
+    assert rows["NMEA srv"].endswith(":20110")
+    assert rows["gpsd"].endswith(":22947")
+    assert rows["rigtop"].endswith(":20111")
