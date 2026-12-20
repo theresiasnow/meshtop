@@ -178,8 +178,12 @@ def test_no_cors_headers_are_ever_sent(rt):
 def test_unknown_paths_404_and_writes_405(rt):
     assert call(rt, path="/v1/nope")[0] == 404
     assert call(rt, path="/v2")[0] == 404
-    status, _, headers = call(rt, "POST", "/v1/messages", body=b"{}")
+    status, _, headers = call(rt, "PUT", "/v1/messages", body=b"{}")
+    assert status == 405 and headers["Allow"] == "GET, POST"
+    status, _, headers = call(rt, "POST", "/v1/nodes", body=b"{}")
     assert status == 405 and headers["Allow"] == "GET"
+    status, body, _ = call(rt, "POST", "/v1/messages", body=b"{}")  # sending is off by default
+    assert status == 403 and body["error"]["code"] == "send_disabled"
     assert call(rt, "PUT", "/v1/nodes")[0] == 405
     assert call(rt, "DELETE", "/v1")[0] == 405
     assert call(rt, "POST", "/v1/events", body=b"{}")[0] == 405

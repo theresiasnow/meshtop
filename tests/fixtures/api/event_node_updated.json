@@ -1,0 +1,35 @@
+{
+  "node": {
+    "age_s": null,
+    "heard_via": "device",
+    "hops_away": null,
+    "hw_model": 0,
+    "id": "meshtastic:!bbbbbbbb",
+    "is_local": false,
+    "last_heard": null,
+    "live": true,
+    "long_name": "Other",
+    "native_id": "!bbbbbbbb",
+    "position": {
+      "age_s": 0,
+      "alt": 0.0,
+      "kind": "remote",
+      "lat": 60.0,
+      "lon": 19.0,
+      "observed": "2026-12-20T23:14:35Z",
+      "source": "mesh"
+    },
+    "role": "",
+    "rssi": -90,
+    "short_name": "OT",
+    "snr": 5.5,
+    "telemetry": {
+      "air_util_tx": 0.0,
+      "battery_level": 50,
+      "channel_util": 0.0,
+      "observed": "2026-12-20T23:14:35Z",
+      "uptime_seconds": 0,
+      "voltage": 3.8
+    }
+  }
+}

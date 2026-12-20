@@ -1,0 +1,21 @@
+{
+  "message": {
+    "channel_index": 0,
+    "channel_name": "",
+    "created": "2026-12-20T23:14:35Z",
+    "detail": "",
+    "direction": "out",
+    "id": "01a295bc-4d84-71b5-881d-8f969db9bcd0",
+    "native_id": "1000",
+    "peer": "meshtastic:!bbbbbbbb",
+    "rev": 1797808475489393,
+    "source_type": "mesh",
+    "state": "acked",
+    "text": "hello",
+    "timestamp_known": true,
+    "to": "meshtastic:!bbbbbbbb",
+    "transport": "meshtastic",
+    "updated": "2026-12-20T23:14:35Z",
+    "via_mqtt": false
+  }
+}

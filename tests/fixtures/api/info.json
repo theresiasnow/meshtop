@@ -1,0 +1,14 @@
+{
+  "api_version": "1",
+  "app_version": "0.14.0",
+  "capabilities": [
+    "nodes",
+    "messages",
+    "telemetry",
+    "position",
+    "events",
+    "send"
+  ],
+  "instance_id": "35bffa581db34792a57340bea6a8a69e",
+  "local_node": "meshtastic:!aaaaaaaa"
+}

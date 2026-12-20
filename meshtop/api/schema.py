@@ -127,7 +127,9 @@ def fix_json(pos: Position | None, now: datetime) -> dict[str, Any]:
     }
 
 
-def transports_json(link: LinkStatus, kind: str, *, observer: bool) -> list[dict[str, Any]]:
+def transports_json(
+    link: LinkStatus, kind: str, *, observer: bool, can_send: bool = False
+) -> list[dict[str, Any]]:
     out: list[dict[str, Any]] = [
         {
             "transport": TRANSPORT,
@@ -136,7 +138,7 @@ def transports_json(link: LinkStatus, kind: str, *, observer: bool) -> list[dict
             "connected": link.live,
             "state": str(link.state),
             "detail": link.detail,
-            "can_send": False,
+            "can_send": can_send and link.live,
         }
     ]
     if observer:

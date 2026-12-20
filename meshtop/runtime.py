@@ -292,6 +292,7 @@ class Runtime:
                 app_version=_app_version(),
                 source_type=lambda: self.cfg.source.type,
                 observer=cfg.source.lora.observe,
+                send=self.send_mesh_text,
             )
 
         # Radio sources
@@ -434,7 +435,8 @@ class Runtime:
             lines.append(f"rigtop server {cfg.rigtop.host}:{port}")
         if cfg.api.enabled:
             port = self._bound(self.api_server, cfg.api.port)
-            lines.append(f"local API {cfg.api.host}:{port} (read-only)")
+            mode = "send enabled" if cfg.api.allow_send else "read-only"
+            lines.append(f"local API {cfg.api.host}:{port} ({mode})")
         if cfg.bridge.routes:
             lines.append(f"bridge routes: {len(cfg.bridge.routes)}")
         gw = cfg.bridge.gateway
