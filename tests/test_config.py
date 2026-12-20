@@ -22,6 +22,7 @@ def test_default_config_enables_nothing_that_listens_or_transmits():
             cfg.tnc.enabled,
             cfg.js8call.enabled,
             cfg.radio.enabled,
+            cfg.aprsd.enabled,
         )
     )
     assert cfg.tnc.beacon_interval == 0  # enabling the TNC alone must not key the radio
@@ -38,7 +39,7 @@ def test_example_config_is_safe_to_copy():
 
     path = Path(__file__).resolve().parent.parent / "meshtop.example.toml"
     data = tomllib.loads(path.read_text(encoding="utf-8"))
-    for section in ("nmea_server", "gpsd", "aprs", "rigtop", "tnc", "js8call", "radio"):
+    for section in ("nmea_server", "gpsd", "aprs", "rigtop", "tnc", "js8call", "radio", "aprsd"):
         assert data[section]["enabled"] is False, section
     assert data["tnc"]["beacon_interval"] == 0
     assert data["source"]["lora"]["observe"] is False  # no broker connection

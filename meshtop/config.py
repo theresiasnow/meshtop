@@ -1,10 +1,12 @@
 import base64
+import ipaddress
 import re
 import tomllib
 from pathlib import Path
 from typing import Literal
+from urllib.parse import urlsplit
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 # Meshtastic uses a 1-byte shorthand PSK "AQ==" (0x01) for the primary channel.
 # The firmware expands this to the well-known 128-bit default key below.
@@ -160,6 +162,54 @@ class TncSourceConfig(BaseModel):
         return v
 
 
+def is_loopback_http_url(url: str) -> bool:
+    """True for a plain ``http://`` URL whose host is loopback (no userinfo, no remote name)."""
+    try:
+        parts = urlsplit(url)
+        host = parts.hostname
+        parts.port  # noqa: B018 - raises ValueError on a bad port
+    except ValueError:
+        return False
+    if parts.scheme != "http" or not host or parts.username or parts.password:
+        return False
+    if host == "localhost":
+        return True
+    try:
+        return ipaddress.ip_address(host).is_loopback
+    except ValueError:
+        return False
+
+
+class AprsdConfig(BaseModel):
+    """Messaging adapter for the standalone APRSd service (local HTTP API, v1).
+
+    Opt-in and explicit: nothing is sent unless ``enabled``, a ``route`` is chosen (there is no
+    default and no fallback to the other route) and a bridge route targets ``aprs``. The API
+    needs a bearer token, read from ``token_file``. The URL must be loopback.
+    """
+
+    enabled: bool = False
+    url: str = "http://127.0.0.1:8745"
+    token_file: str = ""  # path to APRSd's token file; the token itself is never in this config
+    route: Literal["aprs-is", "rf"] | None = None  # required when enabled
+    timeout: float = Field(default=5.0, gt=0, le=30)  # seconds, per request
+
+    @model_validator(mode="after")
+    def _check_enabled(self) -> AprsdConfig:
+        if not self.enabled:
+            return self
+        if not is_loopback_http_url(self.url):
+            raise ValueError(
+                f"[aprsd] url {self.url!r} must be a plain http:// loopback URL "
+                "(127.0.0.1, [::1] or localhost)"
+            )
+        if self.route is None:
+            raise ValueError("[aprsd] route is required ('aprs-is' or 'rf'): there is no default")
+        if not self.token_file.strip():
+            raise ValueError("[aprsd] token_file is required: every APRSd request is authenticated")
+        return self
+
+
 class Js8CallSourceConfig(BaseModel):
     enabled: bool = False
     host: str = "localhost"
@@ -246,7 +296,15 @@ class Config(BaseModel):
     tnc: TncSourceConfig = TncSourceConfig()
     js8call: Js8CallSourceConfig = Js8CallSourceConfig()
     radio: RigctldConfig = RigctldConfig()
+    aprsd: AprsdConfig = AprsdConfig()
     bridge: BridgeConfig = BridgeConfig()
+
+    @model_validator(mode="after")
+    def _one_aprs_transport(self) -> Config:
+        # Both would answer for the "aprs" bridge transport; only one component may own it.
+        if self.aprsd.enabled and self.tnc.enabled:
+            raise ValueError("enable either [aprsd] or [tnc] for APRS messaging, not both")
+        return self
 
 
 class ConnectionTarget(BaseModel):
@@ -326,4 +384,4 @@ def save_config(cfg: Config, path: Path) -> None:
     import tomli_w
 
     with path.open("wb") as f:
-        tomli_w.dump(cfg.model_dump(), f)
+        tomli_w.dump(cfg.model_dump(exclude_none=True), f)

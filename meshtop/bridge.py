@@ -36,6 +36,21 @@ class Sender(Protocol):
     def send_message(self, dest: str, text: str) -> None: ...
 
 
+@dataclass(frozen=True)
+class Origin:
+    """Where a forwarded message came from, for adapters that keep cross-network identity."""
+
+    network: str  # the route's source transport ("mesh", "aprs", ...)
+    id: str  # sender on that transport
+    message_id: str  # the source protocol's message id ("" when it has none)
+
+
+class ForwardingSender(Protocol):
+    """Optional richer sender: gets the origin so a retry can be made idempotent."""
+
+    def send_forwarded(self, dest: str, text: str, origin: Origin) -> None: ...
+
+
 class DeliveryState(StrEnum):
     QUEUED = "queued"
     SENT = "sent"
@@ -209,7 +224,15 @@ class MessageBridge:
             sender = self._senders.get(target)
             if sender is None:
                 raise ConnectionError(f"no {target} adapter configured")
-            sender.send_message(d.route.to_id, d.body)
+            forward = getattr(sender, "send_forwarded", None)
+            if forward is not None:
+                forward(
+                    d.route.to_id,
+                    d.body,
+                    Origin(network=d.route.source, id=d.origin_id, message_id=d.msg_id),
+                )
+            else:
+                sender.send_message(d.route.to_id, d.body)
         except Exception as e:
             d.state = DeliveryState.FAILED
             d.error = str(e)
