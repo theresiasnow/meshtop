@@ -1,3 +1,9 @@
+## v0.12.1 (2026-12-20)
+
+### Fix
+
+- **tui**: make `beacon off` stop the TNC RF beacon too (#59)
+
 ## v0.12.0 (2026-12-20)
 
 ### Feat
