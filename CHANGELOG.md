@@ -1,3 +1,9 @@
+## v0.10.0 (2026-12-20)
+
+### Feat
+
+- **aprsd**: add an opt-in outbound messaging adapter for APRSd (#52)
+
 ## v0.9.0 (2026-12-20)
 
 ### BREAKING CHANGE
