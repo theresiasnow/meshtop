@@ -1,3 +1,9 @@
+## v0.12.3 (2026-12-20)
+
+### Fix
+
+- **config**: bound listener ports and report the bound port (#62)
+
 ## v0.12.2 (2026-12-20)
 
 ### Fix
