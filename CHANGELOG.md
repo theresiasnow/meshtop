@@ -1,3 +1,9 @@
+## v0.13.0 (2026-12-20)
+
+### Feat
+
+- **state**: runtime-held MeshState for nodes, telemetry, positions and messages (#68)
+
 ## v0.12.6 (2026-12-20)
 
 ### Fix
