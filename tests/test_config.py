@@ -1,6 +1,6 @@
 import pytest
 
-from meshtop.config import Config, SourceConfig, expand_psk, load_config
+from meshtop.config import MIN_RETRY_DELAY, Config, SourceConfig, expand_psk, load_config
 
 
 def test_default_config():
@@ -42,6 +42,7 @@ def test_example_config_is_safe_to_copy():
     for section in ("nmea_server", "gpsd", "aprs", "rigtop", "tnc", "js8call", "radio", "aprsd"):
         assert data[section]["enabled"] is False, section
     assert data["tnc"]["beacon_interval"] == 0
+    assert data["source"]["retry_delay"] >= MIN_RETRY_DELAY  # a copied file must still load
     assert data["source"]["lora"]["observe"] is False  # no broker connection
     assert data.get("bridge", {}).get("routes", []) == []  # no relay onto a transmitter
 
@@ -203,7 +204,7 @@ def test_listener_ports_accept_valid_values(model, port):
 def test_retry_delay_rejects_values_that_would_hammer_the_peer(delay):
     from pydantic import ValidationError
 
-    with pytest.raises(ValidationError, match="retry_delay"):
+    with pytest.raises(ValidationError, match=r"retry_delay must be at least 0\.5"):
         SourceConfig(retry_delay=delay)
 
 
@@ -217,3 +218,21 @@ def test_retry_delay_above_the_cap_is_still_rejected():
 
     with pytest.raises(ValidationError, match="retry_delay"):
         SourceConfig(retry_delay=301)
+
+
+def test_retry_delay_default_respects_the_floor():
+    # Field defaults are not validated, so a bad default would otherwise slip through.
+    assert SourceConfig().retry_delay >= MIN_RETRY_DELAY
+
+
+def test_load_config_rejects_a_retry_delay_below_the_floor(tmp_path):
+    """The path users actually hit: an existing meshtop.toml that says `retry_delay = 0`."""
+    from pydantic import ValidationError
+
+    toml = tmp_path / "test.toml"
+    toml.write_text("[source]\nretry_delay = 0\n")
+    with pytest.raises(ValidationError, match=r"retry_delay must be at least 0\.5"):
+        load_config(toml)
+
+    toml.write_text("[source]\nretry_delay = 0.5\n")
+    assert load_config(toml).source.retry_delay == 0.5
