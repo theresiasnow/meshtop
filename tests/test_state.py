@@ -86,6 +86,7 @@ def test_telemetry_is_kept_per_node_and_anonymous_metrics_are_dropped():
 
 def test_local_and_remote_positions_stay_separate():
     st = MeshState()
+    st.on_connection_state(ConnectionState.CONNECTED)
     st.on_local_node_id(LOCAL)
     st.on_observed_position(_pos(OTHER, lat=60.0))
     st.on_position(_pos(LOCAL, lat=59.0))
@@ -117,14 +118,42 @@ def test_position_before_local_id_is_relabelled_once_the_id_is_known():
     assert st.node(LOCAL).position.kind == "local"
 
 
-def test_reconnecting_forgets_the_local_identity_and_fix():
+def test_losing_the_link_drops_the_fix_and_a_late_fix_is_ignored():
     st = MeshState()
     st.on_connection_state(ConnectionState.CONNECTED)
     st.on_local_node_id(LOCAL)
     st.on_position(_pos(LOCAL))
-    st.on_connection_state(ConnectionState.CONNECTING, "attempt 1/3")
-    assert st.local_node_id == "" and st.local_fix() is None
-    assert st.node(LOCAL).position.kind == "remote"
+    st.on_connection_state(ConnectionState.DISCONNECTED, "link lost")
+    assert st.local_fix() is None
+    st.on_position(_pos(LOCAL))  # accepted by the gate just before the drop
+    assert st.local_fix() is None
+
+
+def test_clearing_the_local_identity_relabels_positions_as_remote():
+    st = MeshState()
+    st.on_local_node_id(LOCAL)
+    st.on_observed_position(_pos(LOCAL))
+    assert st.node(LOCAL).position.kind == "local"
+    st.on_local_node_id("")
+    assert st.local_node_id == "" and st.node(LOCAL).position.kind == "remote"
+
+
+def test_runtime_teardown_clears_the_state_identity(monkeypatch):
+    rt, _ = _connected_runtime(monkeypatch)
+    try:
+        assert rt.mesh.local_node_id == LOCAL
+        rt.disconnect()
+        assert rt.mesh.local_node_id == ""
+        assert rt.mesh.node(LOCAL).position.kind == "remote"
+    finally:
+        rt.stop()
+
+
+def test_an_older_replayed_position_does_not_overwrite_a_newer_one():
+    st = MeshState()
+    st.on_observed_position(_pos(OTHER, lat=60.0, age_s=0))
+    st.on_observed_position(_pos(OTHER, lat=61.0, age_s=500))
+    assert st.node(OTHER).position.lat == 60.0
 
 
 # ── messages ─────────────────────────────────────────────────────────────────
@@ -191,6 +220,11 @@ def test_replay_resyncs_on_a_gap_a_future_id_and_a_previous_instance():
     assert log.replay(log.latest_id + 1) is None  # from the future
     assert log.replay(first - 1000) is None  # before this instance's first event
     assert log.replay(log.latest_id) == []
+    fresh = EventLog()
+    start = fresh.latest_id  # an id handed out before the first event is a valid resume point
+    assert fresh.replay(start) == []
+    fresh.publish("a", {})
+    assert [e.type for e in fresh.replay(start)] == ["a"]
     assert [e.id for e in log.replay(log.latest_id - 1)] == [log.latest_id]
 
 

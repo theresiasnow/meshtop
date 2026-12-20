@@ -649,6 +649,7 @@ class Runtime:
         """Forget the previous device's node id so the gate and bridge fail closed."""
         self.fix_gate.local_node_id = ""
         self._local_ids["mesh"] = set()
+        self._emit("on_local_node_id", "")
 
     def _set_local_node_id(self, nid: str) -> None:
         self.fix_gate.local_node_id = nid

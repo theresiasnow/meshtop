@@ -75,7 +75,7 @@ class EventLog:
         (a previous boot), or the ring no longer holds the event right after it.
         """
         with self._lock:
-            if last_id > self._latest or last_id < self._first:
+            if last_id > self._latest or last_id < self._first - 1:
                 return None
             if last_id == self._latest:
                 return []
@@ -230,8 +230,6 @@ class MeshState(Listener):
             self._state, self._detail = state, detail
             if state is not ConnectionState.CONNECTED:
                 self._local_fix = None  # a fix from a link that is gone is not current
-            if state is ConnectionState.CONNECTING:
-                self._set_local_id("")  # the next device may be a different node: fail closed
             self.events.publish("transport.changed", {"state": str(state), "detail": detail})
 
     def on_nodeinfo(self, n: NodeInfo) -> None:
@@ -264,6 +262,8 @@ class MeshState(Listener):
     def on_position(self, pos: Position) -> None:
         """A fix the runtime accepted as this station's own."""
         with self._lock:
+            if self._state is not ConnectionState.CONNECTED:
+                return  # accepted just before the link dropped: not current any more
             self._local_fix = dataclasses.replace(pos)
             self._observe(pos)
 
@@ -315,7 +315,10 @@ class MeshState(Listener):
         if not pos.node_id:
             return
         ts = pos.timestamp if pos.timestamp.tzinfo else pos.timestamp.replace(tzinfo=UTC)
-        self._node(pos.node_id).position = ObservedPosition(
+        rec = self._node(pos.node_id)
+        if rec.position and ts < rec.position.observed:
+            return  # a replayed cached position must not overwrite a newer live one
+        rec.position = ObservedPosition(
             lat=pos.lat,
             lon=pos.lon,
             alt=pos.alt,
