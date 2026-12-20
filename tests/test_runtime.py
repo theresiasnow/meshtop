@@ -1176,16 +1176,19 @@ def test_first_save_without_a_config_file_writes_the_defaults_target(tui_cwd, mo
     assert "Friends" in src.lora.channels
 
 
-def test_invalid_config_prints_short_errors_not_a_traceback(tmp_path):
-    # retry_delay is not used here: the autouse fixture above lifts its floor for the whole file.
+def test_invalid_config_prints_short_errors_not_a_traceback(tmp_path, monkeypatch):
+    # The autouse fixture lifts the retry_delay floor for this file: restore it for this test.
+    monkeypatch.setattr("meshtop.config.MIN_RETRY_DELAY", 0.5)
     path = tmp_path / "meshtop.toml"
     path.write_text(
-        "[nmea_server]\nport = 70000\n[source]\nconnect_attempts = 0\n", encoding="utf-8"
+        "[nmea_server]\nport = 70000\n[source]\nconnect_attempts = 0\nretry_delay = 0.1\n",
+        encoding="utf-8",
     )
     result = CliRunner().invoke(cli.app, ["--config", str(path), "--no-tui"])
     assert result.exit_code == 2
-    assert "Traceback" not in result.output
-    lines = result.output.splitlines()
-    assert len(lines) == 2 and all(line.startswith("config error:") for line in lines)
-    assert any("nmea_server.port" in line for line in lines)
-    assert any("source.connect_attempts" in line for line in lines)
+    assert isinstance(result.exception, SystemExit)  # a clean exit, not an uncaught error
+    assert result.stdout == ""  # errors go to stderr only
+    lines = result.stderr.splitlines()
+    assert len(lines) == 3 and all(line.startswith("config error:") for line in lines)
+    for key in ("nmea_server.port", "source.connect_attempts", "source.retry_delay"):
+        assert any(key in line for line in lines), key
