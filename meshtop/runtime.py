@@ -12,6 +12,7 @@ sources / the opted-in observer, and the primary source connects only on ``conne
 from __future__ import annotations
 
 import queue
+import re
 import threading
 import time
 from collections.abc import Callable
@@ -58,6 +59,55 @@ def friendly_error(exc: Exception) -> str:
     if "timeout" in lmsg:
         return "Connection timed out. Is the device powered on and in range?"
     return f"{type(exc).__name__}: {msg}"
+
+
+ACK_TIMEOUT_S = 120.0  # no acknowledgement this long after sending: the message is "expired"
+MAX_TEXT_BYTES = 200
+_NODE_ID = re.compile(r"![0-9a-f]{8}")  # used with fullmatch: "$" would allow a trailing newline
+_BROADCAST_ID = "!ffffffff"
+
+
+class MeshSendError(Exception):
+    """A mesh send was refused or failed. ``code`` is stable; ``record`` is the failed message
+    when one was recorded."""
+
+    def __init__(self, code: str, message: str, record: Any = None) -> None:
+        super().__init__(message)
+        self.code, self.record = code, record
+
+
+def _node_num(node_id: Any) -> int | None:
+    """``!aabbccdd`` -> its number, or None for anything else."""
+    if isinstance(node_id, str) and _NODE_ID.fullmatch(node_id):
+        return int(node_id[1:], 16)
+    return None
+
+
+class _Pending:
+    """One send awaiting its record, shared with the library's response callback.
+
+    A response can arrive before the record exists (the reader thread is separate): it is buffered
+    here and applied once the record is attached."""
+
+    def __init__(self, dest: str) -> None:
+        self.dest = dest
+        self.msg_id = ""
+        self._lock = threading.Lock()
+        self._early: list[dict] = []
+
+    def buffer(self, p: dict) -> bool:
+        """True when the record is not attached yet and ``p`` was kept for later."""
+        with self._lock:
+            if self.msg_id:
+                return False
+            self._early.append(p)
+            return True
+
+    def attach(self, msg_id: str) -> list[dict]:
+        with self._lock:
+            self.msg_id = msg_id
+            early, self._early = self._early, []
+            return early
 
 
 def _app_version() -> str:
@@ -198,6 +248,8 @@ class Runtime:
         self.mesh = MeshState()
         self.add_listener(self.mesh)
 
+        self._send_lock = threading.Lock()  # serialises sends and hands each its packet id
+        self._ack_timers: dict[str, threading.Timer] = {}
         self._connect_lock = threading.Lock()
         self._state_lock = threading.Lock()
         self._state = ConnectionState.IDLE
@@ -616,6 +668,10 @@ class Runtime:
             self._safe_stop(sink)
         if self.api_server:
             self._safe_stop(self.api_server)
+        for timer in list(self._ack_timers.values()):
+            timer.cancel()
+            timer.join(timeout=1)
+        self._ack_timers.clear()
         for t in self._threads:
             if t is not threading.current_thread():
                 t.join(timeout=5)
@@ -623,6 +679,141 @@ class Runtime:
         if alive:
             logger.warning(f"worker threads still running after stop: {alive}")
         self._set_state(ConnectionState.DISCONNECTED, "stopped")
+
+    # ------------------------------------------------------------------ sending
+
+    def send_mesh_text(
+        self,
+        dest: str,
+        text: str,
+        channel_index: int = 0,
+        *,
+        allow_broadcast: bool = False,
+        ack_timeout: float = ACK_TIMEOUT_S,
+    ):
+        """Send one text message over the live device link and track its delivery.
+
+        Only the live interface is used: with the link down this refuses, it never opens another
+        connection. ``dest`` must be one node (``!`` + 8 lowercase hex digits); the broadcast
+        address is refused, and ``^all`` only when the caller (the operator at the keyboard) says
+        ``allow_broadcast``. Returns the recorded ``MessageRecord`` (state ``queued_to_radio``:
+        written to the device, not proof it went on air). Raises :class:`MeshSendError`.
+        """
+        from meshtop.textutil import strip_controls
+
+        text = strip_controls(text)
+        if dest.startswith("!"):
+            dest = dest.lower()  # node ids are case-insensitive hex; the library wants lowercase
+        broadcast = dest == "^all"
+        if broadcast and not allow_broadcast:
+            raise MeshSendError("invalid_destination", "broadcast is not allowed")
+        if not broadcast:
+            if not _NODE_ID.fullmatch(dest) or dest == _BROADCAST_ID:
+                raise MeshSendError("invalid_destination", "dest must be one node: !xxxxxxxx")
+            if dest == self.mesh.local_node_id:
+                raise MeshSendError("invalid_destination", "dest is this station's own node")
+        if not 0 <= channel_index <= 7:
+            raise MeshSendError("invalid_channel", "channel_index must be 0-7")
+        size = len(text.encode("utf-8"))
+        if not 1 <= size <= MAX_TEXT_BYTES or "\x00" in text:
+            raise MeshSendError("invalid_text", f"text must be 1-{MAX_TEXT_BYTES} bytes")
+
+        with self._send_lock:
+            iface = self.iface()
+            if iface is None:
+                raise MeshSendError("transport_unavailable", "the mesh link is down")
+            pending = _Pending(dest)
+            try:
+                from meshtastic import portnums_pb2
+
+                # sendData, not sendText: only sendData can ask for plain ACKs to reach the callback
+                packet = iface.sendData(
+                    text.encode("utf-8"),
+                    destinationId=dest,
+                    portNum=portnums_pb2.PortNum.TEXT_MESSAGE_APP,
+                    wantAck=not broadcast,  # a broadcast has no destination to ACK it
+                    onResponse=lambda p: self._on_mesh_response(pending, p),
+                    onResponseAckPermitted=True,
+                    channelIndex=channel_index,
+                )
+            except (Exception, SystemExit) as exc:  # the library calls sys.exit on some errors
+                failed = self.mesh.add_outbound(
+                    dest=dest,
+                    text=text,
+                    channel_index=channel_index,
+                    state="failed",
+                    detail=type(exc).__name__,
+                )
+                raise MeshSendError("transmit_failed", f"send failed: {exc}", failed) from exc
+            rec = self.mesh.add_outbound(
+                dest=dest,
+                text=text,
+                channel_index=channel_index,
+                state="queued_to_radio",
+                native_id=str(getattr(packet, "id", "") or ""),
+            )
+            self._arm_ack_timer(rec.id, ack_timeout)
+        # Responses that raced the record above were buffered; apply them in order now.
+        for early in pending.attach(rec.id):
+            self._apply_response(pending, early)
+        return rec
+
+    def _on_mesh_response(self, pending: _Pending, p: dict) -> None:
+        """A response from the device library. Runs on its reader thread, so it never waits on
+        the send lock: a response that beats the record's creation is buffered instead."""
+        decoded = p.get("decoded") or {}
+        if decoded.get("portnum") != "ROUTING_APP" and "routing" not in decoded:
+            return  # a data reply, not an acknowledgement
+        if pending.buffer(p):
+            return
+        self._apply_response(pending, p)
+
+    def _apply_response(self, pending: _Pending, p: dict) -> None:
+        msg_id = pending.msg_id
+        decoded = p.get("decoded") or {}
+        reason = (decoded.get("routing") or {}).get("errorReason", "NONE")
+        if reason != "NONE":
+            self.mesh.set_message_state(msg_id, "failed", str(reason))
+            self._cancel_ack_timer(msg_id)
+            return
+        sender = p.get("from")
+        if not isinstance(sender, int):
+            sender = _node_num(p.get("fromId"))
+        # Only the destination's own ACK is delivery. An ACK from our own node is the implicit
+        # one (a neighbour was heard rebroadcasting it): on its way, not confirmed. Anything we
+        # cannot attribute is never claimed as delivered.
+        if sender is not None and sender == _node_num(pending.dest):
+            self.mesh.set_message_state(msg_id, "acked")
+            self._cancel_ack_timer(msg_id)
+            return
+        self.mesh.set_message_state(msg_id, "relayed")
+        # The library drops a response handler once it has fired, which would lose the
+        # destination's own ACK after an implicit one: ask it to keep listening.
+        request_id = decoded.get("requestId")
+        add = getattr(self.iface(), "_addResponseHandler", None)
+        if add is not None and request_id is not None and pending.dest != "^all":
+            try:
+                add(request_id, lambda q: self._on_mesh_response(pending, q), ackPermitted=True)
+            except Exception as exc:
+                logger.debug(f"could not keep listening for an ACK: {exc}")
+
+    def _arm_ack_timer(self, msg_id: str, timeout: float) -> None:
+        def fire() -> None:
+            self._ack_timers.pop(msg_id, None)
+            rec = self.mesh.message(msg_id)
+            if rec and rec.peer == "^all" and rec.state == "relayed":
+                return  # a broadcast can only ever be implicitly ACKed: that is as good as it gets
+            self.mesh.set_message_state(msg_id, "expired")
+
+        timer = threading.Timer(timeout, fire)
+        timer.daemon = True
+        self._ack_timers[msg_id] = timer
+        timer.start()
+
+    def _cancel_ack_timer(self, msg_id: str) -> None:
+        timer = self._ack_timers.pop(msg_id, None)
+        if timer is not None:
+            timer.cancel()
 
     def reload_channels(self) -> None:
         for src in (self._source, self._observer):

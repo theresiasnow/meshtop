@@ -247,6 +247,7 @@ def _run_tui(runtime: Runtime, cfg: Config, config: Path, file_target: Connectio
     tui_app._on_connect = lambda src_type, device: runtime.connect(src_type, device, attempts=1)  # type: ignore[attr-defined]
     tui_app._on_disconnect = runtime.disconnect  # type: ignore[attr-defined]
     tui_app._get_iface = runtime.iface  # type: ignore[attr-defined]
+    tui_app._send_mesh = runtime.send_mesh_text  # type: ignore[attr-defined]
 
     def _save_channels() -> None:
         save_config(_persistable(cfg, file_target), config)
