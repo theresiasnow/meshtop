@@ -72,6 +72,7 @@ class Listener:
     """A view of runtime events. Override what you need; callbacks arrive on worker threads."""
 
     def on_position(self, pos) -> None: ...
+    def on_observed_position(self, pos) -> None: ...  # any position that is not the local fix
     def on_telemetry(self, m) -> None: ...
     def on_nodeinfo(self, n) -> None: ...
     def on_text(self, m) -> None: ...
@@ -180,6 +181,13 @@ class Runtime:
         self._source_factory = source_factory
         self._observer_factory = observer_factory
         self._listeners: list[Listener] = []
+        # Local import: meshtop.state subclasses Listener, defined above.
+        from meshtop.state import MeshState
+
+        # The runtime always holds the mesh facts, so headless and TUI runs see the same state.
+        # Registered first: any view that reads it on an event finds it already updated.
+        self.mesh = MeshState()
+        self.add_listener(self.mesh)
 
         self._connect_lock = threading.Lock()
         self._state_lock = threading.Lock()
@@ -658,6 +666,7 @@ class Runtime:
                 f"position from {pos.node_id or '?'} ({pos.source or '?'}) not a usable "
                 f"local fix — not forwarded to GPS outputs"
             )
+            self._emit("on_observed_position", pos)
             return False
         for sink in self.sinks:
             sink.send(pos)
