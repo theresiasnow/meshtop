@@ -245,6 +245,16 @@ class NodesPanel(Static):
         self.update(txt)
 
 
+def _beacon_paths(aprs: object | None, tnc: object | None) -> list[str]:
+    """Names of the position-beacon paths that can transmit under this configuration."""
+    paths = []
+    if aprs is not None:
+        paths.append("APRS-IS")
+    if tnc is not None and getattr(tnc, "beacons", False):
+        paths.append("TNC")
+    return paths
+
+
 class SinksPanel(Static):
     DEFAULT_CSS = "SinksPanel { border: round $surface; padding: 0 1; height: 7; }"
 
@@ -264,6 +274,7 @@ class SinksPanel(Static):
         beacon_enabled: bool,
         tnc_enabled: bool = False,
         tnc_connected: bool = False,
+        tnc_beacons: bool = False,
         js8call_enabled: bool = False,
         js8call_connected: bool = False,
         aprsd_state: str | None = None,
@@ -294,7 +305,7 @@ class SinksPanel(Static):
             if aprs.connected and aprs.last_beacon > 0:
                 ago = int(_time.monotonic() - aprs.last_beacon)
                 extra = f"  beacon {ago}s ago  ({beacon_count} sent)"
-            if not beacon_enabled and aprs.connected:
+            if not beacon_enabled:
                 extra += "  [beacon OFF]"
             status = "connected" if aprs.connected else "offline"
             row(aprs.connected, "APRS-IS", "tcp", status, extra)
@@ -321,7 +332,8 @@ class SinksPanel(Static):
 
         if tnc_enabled:
             status = "connected" if tnc_connected else "connecting"
-            row(tnc_connected, "APRS TNC", "kiss", status)
+            tnc_extra = "  [beacon OFF]" if tnc_beacons and not beacon_enabled else ""
+            row(tnc_connected, "APRS TNC", "kiss", status, tnc_extra)
         if js8call_enabled:
             status = "connected" if js8call_connected else "connecting"
             row(js8call_connected, "JS8Call", "api", status)
@@ -958,6 +970,7 @@ class MeshtopApp(App[None]):
             beacon_enabled=self._beacon_enabled,
             tnc_enabled=self._cfg.tnc.enabled,
             tnc_connected=self._tnc_connected,
+            tnc_beacons=bool(self._tnc and self._tnc.beacons),
             js8call_enabled=self._cfg.js8call.enabled,
             js8call_connected=self._js8call_connected,
             aprsd_state=self._aprsd_state,
@@ -1295,9 +1308,16 @@ class MeshtopApp(App[None]):
         if not self._aprs and not self._tnc:
             self.notify("APRS not configured", severity="warning")
             return
+        paths = _beacon_paths(self._aprs, self._tnc)
+        if not paths:
+            self.notify(
+                "No beacon path: enable [aprs] or set [tnc] beacon_interval > 0",
+                severity="warning",
+            )
+            return
         if not args:
             state = "ON" if self._beacon_enabled else "OFF"
-            self.notify(f"Beacon: {state}")
+            self.notify(f"Beacon: {state} ({' + '.join(paths)})")
             return
         action = args[0].lower()
         if action not in ("on", "off"):
@@ -1311,10 +1331,11 @@ class MeshtopApp(App[None]):
         if self._tnc:
             self._tnc.beacon_enabled = enabled
         self._refresh_sinks()
+        where = " + ".join(paths)
         if enabled:
-            self.notify("Beacon ON — position will be transmitted", title="APRS")
+            self.notify(f"Beacon ON \u2014 position will be transmitted ({where})", title="APRS")
         else:
-            self.notify("Beacon OFF — position NOT transmitted (APRS-IS and TNC)", title="APRS")
+            self.notify(f"Beacon OFF \u2014 position NOT transmitted ({where})", title="APRS")
 
     def _cmd_pos(self, args: list[str]) -> None:
         if args and args[0].lower() == "send":
@@ -1585,7 +1606,7 @@ class MeshtopApp(App[None]):
             "tcp off  —  disconnect TCP",
             "msg [#<ch>] <NODE_ID|^all> <text>  —  send message (#0 primary, #1 secondary, …)",
             "send  (alias for msg)",
-            "beacon on|off  —  toggle APRS beaconing",
+            "beacon on|off  —  stop/resume position beacons (APRS-IS and TNC)",
             "channel  —  edit MQTT channel encryption settings",
             "pos  —  show current position",
             "pos send <NODE_ID>  —  exchange positions with a node",

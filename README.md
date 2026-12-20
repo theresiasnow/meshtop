@@ -59,7 +59,7 @@ It prints an "Active outputs" list at startup. A failed startup connect (after
 | `serial off` | Disconnect serial |
 | `tcp <HOST>` | Set TCP node for sending (e.g. `tcp 192.168.1.100`); on MQTT source keeps receiving via MQTT |
 | `tcp off` | Clear TCP send target |
-| `beacon on/off` | Enable or disable APRS beacon |
+| `beacon on/off` | Stop or resume position beacons on every path: APRS-IS and the RF TNC beacon (this session only) |
 | `msg [#<ch>] <NODE\|^all> <text>` | Send a text message — node can be short name, hex suffix or full ID; `#1` selects secondary channel |
 | `! <text>` | Send to last `msg` recipient (shortcut) |
 | `pos send <NODE>` | Send your current position to a node |

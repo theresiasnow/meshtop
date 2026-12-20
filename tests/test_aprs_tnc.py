@@ -103,6 +103,34 @@ def test_beacon_off_stops_the_tnc_rf_beacon():
     assert len(sent) == 1
 
 
+def test_beacon_loop_goes_through_the_switch(monkeypatch):
+    """The thread that keys the radio must honour `beacon off`, not only the helper (#50)."""
+    import meshtop.sources.aprs_tnc as mod
+
+    for enabled, expected in ((False, 0), (True, 1)):
+        src, sent = _beaconing_tnc()
+        src.beacon_enabled = enabled
+        src._running = True
+        sleeps = []
+
+        def fake_sleep(_s, src=src, sleeps=sleeps):
+            sleeps.append(_s)
+            if len(sleeps) >= 2:  # initial delay, then one tick
+                src._running = False
+
+        monkeypatch.setattr(mod.time, "sleep", fake_sleep)
+        src._beacon_loop()
+        assert len(sent) == expected
+
+
+def test_beacons_property_follows_the_interval():
+    from meshtop.config import TncSourceConfig
+    from meshtop.sources.aprs_tnc import AprsTncSource
+
+    assert AprsTncSource(TncSourceConfig(enabled=True)).beacons is False
+    assert AprsTncSource(TncSourceConfig(enabled=True, beacon_interval=600)).beacons is True
+
+
 def _tui_stub(*, aprs=None, tnc=None):
     from types import SimpleNamespace
 
@@ -117,31 +145,61 @@ def _tui_stub(*, aprs=None, tnc=None):
     return stub, notes
 
 
-def test_tui_beacon_off_reaches_the_tnc_without_an_aprs_is_sink():
+def _switch(beacons=True):
     from types import SimpleNamespace
 
+    return SimpleNamespace(beacon_enabled=True, beacons=beacons)
+
+
+def test_tui_beacon_off_reaches_the_tnc_without_an_aprs_is_sink():
     from meshtop.tui import MeshtopApp
 
-    tnc = SimpleNamespace(beacon_enabled=True)
+    tnc = _switch()
     stub, notes = _tui_stub(tnc=tnc)
     MeshtopApp._cmd_beacon(stub, ["off"])
     assert tnc.beacon_enabled is False
     assert stub._beacon_enabled is False
     assert "TNC" in notes[-1]  # the notice says what was silenced
+    assert "APRS-IS" not in notes[-1]  # ...and only what exists
     MeshtopApp._cmd_beacon(stub, ["on"])
     assert tnc.beacon_enabled is True
+    assert stub._beacon_enabled is True
 
 
-def test_tui_beacon_off_switches_both_paths_together():
-    from types import SimpleNamespace
-
+def test_tui_beacon_switches_both_paths_together_in_both_directions():
     from meshtop.tui import MeshtopApp
 
-    aprs = SimpleNamespace(beacon_enabled=True)
-    tnc = SimpleNamespace(beacon_enabled=True)
+    aprs, tnc = _switch(), _switch()
     stub, _ = _tui_stub(aprs=aprs, tnc=tnc)
     MeshtopApp._cmd_beacon(stub, ["off"])
-    assert (aprs.beacon_enabled, tnc.beacon_enabled) == (False, False)
+    assert (aprs.beacon_enabled, tnc.beacon_enabled, stub._beacon_enabled) == (False,) * 3
+    MeshtopApp._cmd_beacon(stub, ["on"])
+    assert (aprs.beacon_enabled, tnc.beacon_enabled, stub._beacon_enabled) == (True,) * 3
+
+
+def test_tui_beacon_bad_argument_changes_nothing():
+    """A typo like `beacon of` must not flip any transmit switch, in either state."""
+    from meshtop.tui import MeshtopApp
+
+    for start in (True, False):
+        aprs, tnc = _switch(), _switch()
+        aprs.beacon_enabled = tnc.beacon_enabled = start
+        stub, notes = _tui_stub(aprs=aprs, tnc=tnc)
+        stub._beacon_enabled = start
+        MeshtopApp._cmd_beacon(stub, ["of"])
+        assert (aprs.beacon_enabled, tnc.beacon_enabled, stub._beacon_enabled) == (start,) * 3
+        assert notes[-1].startswith("Usage:")
+
+
+def test_tui_beacon_tnc_that_never_beacons_is_not_reported_as_transmitting():
+    """[tnc] with beacon_interval = 0 has no beacon thread: `beacon on` must not claim TX."""
+    from meshtop.tui import MeshtopApp
+
+    tnc = _switch(beacons=False)
+    stub, notes = _tui_stub(tnc=tnc)
+    MeshtopApp._cmd_beacon(stub, ["on"])
+    assert "transmitted" not in notes[-1]
+    assert "beacon_interval" in notes[-1]
 
 
 def test_tui_beacon_with_nothing_configured_says_so():
@@ -150,3 +208,42 @@ def test_tui_beacon_with_nothing_configured_says_so():
     stub, notes = _tui_stub()
     MeshtopApp._cmd_beacon(stub, ["off"])
     assert notes == ["APRS not configured"]
+
+
+def _render_sinks(*, beacon_enabled, tnc_beacons, aprs=None):
+    from types import SimpleNamespace
+
+    from meshtop.tui import SinksPanel
+
+    shown = []
+    panel = SimpleNamespace(update=shown.append)
+    SinksPanel.render_data(
+        panel,
+        src_connected=True,
+        src_type="serial",
+        src_detail="COM3",
+        aprs=aprs,
+        nmea=None,
+        gpsd=None,
+        rigtop=None,
+        beacon_count=0,
+        beacon_enabled=beacon_enabled,
+        tnc_enabled=True,
+        tnc_connected=True,
+        tnc_beacons=tnc_beacons,
+    )
+    return shown[0].plain
+
+
+def test_sinks_panel_shows_beacon_off_on_the_tnc_row():
+    assert "[beacon OFF]" in _render_sinks(beacon_enabled=False, tnc_beacons=True)
+    assert "[beacon OFF]" not in _render_sinks(beacon_enabled=True, tnc_beacons=True)
+    # a TNC that never beacons has nothing to mark
+    assert "[beacon OFF]" not in _render_sinks(beacon_enabled=False, tnc_beacons=False)
+
+
+def test_sinks_panel_shows_beacon_off_on_an_offline_aprs_is_row():
+    from types import SimpleNamespace
+
+    aprs = SimpleNamespace(connected=False, last_beacon=0.0)
+    assert "[beacon OFF]" in _render_sinks(beacon_enabled=False, tnc_beacons=False, aprs=aprs)

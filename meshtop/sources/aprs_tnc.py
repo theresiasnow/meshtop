@@ -143,6 +143,11 @@ class AprsTncSource:
                 self._sock = None
         logger.info("AprsTncSource stopped")
 
+    @property
+    def beacons(self) -> bool:
+        """True when this source runs a beacon loop at all (``beacon_interval > 0``)."""
+        return self._cfg.beacon_interval > 0
+
     def update_position(self, pos: Position) -> None:
         """Update the last known position (for beaconing)."""
         self._last_pos = pos
