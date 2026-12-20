@@ -60,6 +60,15 @@ def friendly_error(exc: Exception) -> str:
     return f"{type(exc).__name__}: {msg}"
 
 
+def _app_version() -> str:
+    from importlib.metadata import PackageNotFoundError, version
+
+    try:
+        return version("meshtop")
+    except PackageNotFoundError:
+        return "unknown"
+
+
 class ConnectionState(StrEnum):
     IDLE = "idle"  # no primary source configured / never connected
     CONNECTING = "connecting"
@@ -220,6 +229,19 @@ class Runtime:
         if self.aprs_sink:
             self.aprs_sink.on_beacon = lambda: self._emit("on_beacon_sent")
 
+        # Opt-in local read-only API. Construction opens nothing: start() reads the token and binds.
+        self.api_server = None
+        if cfg.api.enabled:
+            from meshtop.api.server import ApiServer
+
+            self.api_server = ApiServer(
+                cfg.api,
+                self.mesh,
+                app_version=_app_version(),
+                source_type=lambda: self.cfg.source.type,
+                observer=cfg.source.lora.observe,
+            )
+
         # Radio sources
         self.tnc_src = None
         self.js8call_src = None
@@ -358,6 +380,9 @@ class Runtime:
         if cfg.rigtop.enabled:
             port = self._bound(self.rigtop_sink, cfg.rigtop.port)
             lines.append(f"rigtop server {cfg.rigtop.host}:{port}")
+        if cfg.api.enabled:
+            port = self._bound(self.api_server, cfg.api.port)
+            lines.append(f"local API {cfg.api.host}:{port} (read-only)")
         if cfg.bridge.routes:
             lines.append(f"bridge routes: {len(cfg.bridge.routes)}")
         gw = cfg.bridge.gateway
@@ -412,6 +437,8 @@ class Runtime:
         try:
             for sink in self.sinks:
                 sink.start()
+            if self.api_server:
+                self.api_server.start()
         except Exception:
             self.stop()
             raise
@@ -587,6 +614,8 @@ class Runtime:
             self._safe_stop(radio)
         for sink in self.sinks:
             self._safe_stop(sink)
+        if self.api_server:
+            self._safe_stop(self.api_server)
         for t in self._threads:
             if t is not threading.current_thread():
                 t.join(timeout=5)

@@ -81,6 +81,16 @@ url        = "http://127.0.0.1:8745"   # plain http, loopback IP only ("localhos
 timeout       = 5.0                     # seconds, total per request (outbound blocks mesh receive meanwhile)
 poll_interval = 5.0                     # inbound: seconds between lists when the event stream is unavailable
 
+# Local read-only API for other programs on this machine (nodes, messages, telemetry, positions).
+# Off by default; every request needs the bearer token in token_file (created owner-only on first
+# start if missing; default %APPDATA%\meshtop\api-token or ~/.config/meshtop/api-token).
+[api]
+enabled      = false
+host         = "127.0.0.1"             # loopback IP only unless allow_remote = true
+port         = 8747                    # 0 = let the OS pick (the log and TUI show it)
+allow_remote = false
+# token_file = "/path/to/api-token"
+
 # ── JS8Call two-way messaging ─────────────────────────────────────────────────
 [js8call]
 enabled       = false

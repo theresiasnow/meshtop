@@ -400,6 +400,30 @@ class BridgeConfig(BaseModel):
         return self
 
 
+class ApiConfig(BaseModel):
+    """Local read-only HTTP/JSON + SSE API for other clients on this machine (off by default).
+
+    Loopback IP literal only unless ``allow_remote`` says otherwise. Every request needs a bearer
+    token, read from ``token_file`` (created owner-only on first start when missing; the default
+    is ``api-token`` in the per-user meshtop config directory). The token is never in this config.
+    """
+
+    enabled: bool = False
+    host: str = "127.0.0.1"
+    port: int = Field(default=8747, ge=0, le=65535)  # 0 = let the OS pick; logs/TUI show it
+    allow_remote: bool = False
+    token_file: str = ""  # empty = the default path
+
+    @model_validator(mode="after")
+    def _loopback_unless_allowed(self) -> ApiConfig:
+        if self.enabled and not self.allow_remote and not is_loopback_ip(self.host):
+            raise ValueError(
+                f"[api] host {self.host!r} is not a loopback IP literal (127.0.0.1 or ::1); "
+                "set allow_remote = true to serve other machines"
+            )
+        return self
+
+
 class Config(BaseModel):
     source: SourceConfig = SourceConfig()
     nmea_server: NmeaServerConfig = NmeaServerConfig()
@@ -410,6 +434,7 @@ class Config(BaseModel):
     js8call: Js8CallSourceConfig = Js8CallSourceConfig()
     radio: RigctldConfig = RigctldConfig()
     aprsd: AprsdConfig = AprsdConfig()
+    api: ApiConfig = ApiConfig()
     bridge: BridgeConfig = BridgeConfig()
 
     @model_validator(mode="after")
@@ -426,6 +451,16 @@ class Config(BaseModel):
                     f"bridge route(s) from APRS callsign(s) {', '.join(dead)} would never fire: "
                     "with [aprsd] inbound = true they need [bridge.gateway] aprs_to_mesh = true"
                 )
+        return self
+
+    @model_validator(mode="after")
+    def _api_port_is_free(self) -> Config:
+        if not (self.api.enabled and self.api.port):
+            return self
+        for name in ("nmea_server", "gpsd", "rigtop"):
+            other = getattr(self, name)
+            if other.enabled and other.port == self.api.port:
+                raise ValueError(f"[api] port {self.api.port} is already used by [{name}]")
         return self
 
     @model_validator(mode="after")
