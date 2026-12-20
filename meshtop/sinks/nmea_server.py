@@ -111,6 +111,7 @@ class NmeaServer:
                 self._server_sock.close()
             except Exception:
                 pass
+        self._bound_port = None
         if self._accept_thread:
             self._accept_thread.join(timeout=3)
         with self._lock:

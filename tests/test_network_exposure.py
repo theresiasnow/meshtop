@@ -132,6 +132,36 @@ def test_port_reports_the_bound_port_when_config_asks_for_an_ephemeral_one(make)
         srv.stop()
 
 
+def test_listen_log_names_the_bound_port_not_the_requested_zero():
+    msgs: list[str] = []
+    sink_id = logger.add(lambda m: msgs.append(str(m)), level="INFO")
+    srv = NmeaServer(NmeaServerConfig(port=0))
+    srv.start()
+    try:
+        port = srv.port
+        assert port != 0
+        assert any(f"listening on 127.0.0.1:{port}" in m for m in msgs)
+    finally:
+        srv.stop()
+        logger.remove(sink_id)
+
+
+@pytest.mark.parametrize(
+    "make",
+    [
+        lambda: NmeaServer(NmeaServerConfig(port=0)),
+        lambda: GpsdSink(GpsdConfig(port=0)),
+        lambda: RigtopSink(RigtopConfig(enabled=True, port=0)),
+    ],
+)
+def test_port_falls_back_to_config_after_stop(make):
+    srv = make()
+    srv.start()
+    assert srv.port != 0
+    srv.stop()
+    assert srv.port == 0  # the bound port no longer belongs to this sink
+
+
 def test_explicit_wildcard_host_is_honoured_and_warned():
     msgs: list[str] = []
     sink_id = logger.add(lambda m: msgs.append(str(m)), level="WARNING")

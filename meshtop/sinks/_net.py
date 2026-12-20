@@ -20,10 +20,11 @@ def listen_socket(name: str, host: str, port: int) -> socket.socket:
     except OSError:
         sock.close()
         raise
+    bound = sock.getsockname()[1]  # the real port when the caller asked for 0
     if not is_loopback(host):
         logger.warning(
-            f"{name} listening on {host}:{port} — reachable from other machines, no authentication"
+            f"{name} listening on {host}:{bound} — reachable from other machines, no authentication"
         )
     else:
-        logger.info(f"{name} listening on {host}:{port}")
+        logger.info(f"{name} listening on {host}:{bound}")
     return sock

@@ -3,6 +3,7 @@
 Fake sources and sinks only: nothing opens a device, a broker, or a non-loopback socket.
 """
 
+import re
 import signal
 import threading
 import time
@@ -600,6 +601,28 @@ def test_active_summary_lists_the_nmea_server():
     assert len(lines) == 1 and "NMEA server 127.0.0.1:0" in lines[0]
 
 
+def test_active_summary_shows_the_bound_port_once_a_listener_runs():
+    cfg = Config(
+        source={"type": "none"},
+        nmea_server={"enabled": True, "host": "127.0.0.1", "port": 0},
+        gpsd={"enabled": True, "host": "127.0.0.1", "port": 0},
+        rigtop={"enabled": True, "host": "127.0.0.1", "port": 0},
+    )
+    rt = Runtime(cfg)
+    sinks = (rt.nmea_server, rt.gpsd_sink, rt.rigtop_sink)
+    for sink in sinks:
+        sink.start()
+    try:
+        lines = rt.active_summary()
+        assert len(lines) == 3
+        for line, sink in zip(lines, sinks, strict=True):
+            assert sink.port != 0
+            assert line.endswith(f"127.0.0.1:{sink.port}")
+    finally:
+        for sink in sinks:
+            sink.stop()
+
+
 def test_active_summary_states_the_tnc_beacon_interval():
     def lines(interval: int) -> list[str]:  # constructed only: start() would connect
         cfg = _cfg()
@@ -811,7 +834,8 @@ def test_headless_prints_the_active_outputs(tmp_path, monkeypatch):
     assert failures == []
     assert result.exit_code == 0, result.output
     assert "Active outputs:" in result.output
-    assert "NMEA server 127.0.0.1:0" in result.output
+    # the config says port 0; the summary must name the port the listener really bound
+    assert re.search(r"NMEA server 127\.0\.0\.1:[1-9]\d*", result.output)
 
 
 # ── the TUI wiring ───────────────────────────────────────────────────────────
