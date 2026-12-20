@@ -6,6 +6,7 @@ import math
 import os
 import socket
 import stat
+import time
 from datetime import UTC, datetime
 
 import pytest
@@ -289,8 +290,11 @@ def _raw(rt, request: bytes) -> bytes:
     with socket.create_connection(("127.0.0.1", rt.api_server.port), timeout=5) as sock:
         sock.sendall(request)
         chunks = []
-        while chunk := sock.recv(4096):
-            chunks.append(chunk)
+        try:
+            while chunk := sock.recv(4096):
+                chunks.append(chunk)
+        except ConnectionError:  # a refused connection may be reset instead of closed cleanly
+            pass
     return b"".join(chunks)
 
 
@@ -336,8 +340,14 @@ def test_open_connections_are_capped_and_freed(tmp_path, monkeypatch):
         assert _raw(runtime, b"GET /v1 HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n") == b""
         for s in idle:
             s.close()
-        for _ in range(50):  # slots free once the idle handlers see EOF
-            status, _, _ = call(runtime)
+        status = 0
+        for _ in range(100):  # slots free once the idle handlers see EOF
+            try:
+                status, _, _ = call(runtime)
+            except OSError:  # http.client.RemoteDisconnected: still refused, try again
+                status = 0
+                time.sleep(0.05)
+                continue
             if status == 200:
                 break
         assert status == 200  # served again once the idle connections are gone
