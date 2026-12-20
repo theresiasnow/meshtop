@@ -1,3 +1,9 @@
+## v0.12.5 (2026-12-20)
+
+### Fix
+
+- **cli**: show short config errors instead of a pydantic traceback (#65)
+
 ## v0.12.4 (2026-12-20)
 
 ### Fix
