@@ -53,6 +53,10 @@ class TextMessage:
     timestamp: datetime = field(default_factory=lambda: datetime.now(UTC))
     source_type: str = "mesh"  # "mesh" | "mqtt" | "aprs" | "js8call"
     msg_id: str = ""  # stable transport-level message id when the protocol has one
+    # False when ``timestamp`` is a stand-in for display and not when the message was made: the
+    # source gave none, or none that can be trusted. Anything that judges freshness must fail
+    # closed on it.
+    timestamp_known: bool = True
 
 
 @dataclass

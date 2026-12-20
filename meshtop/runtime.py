@@ -244,7 +244,9 @@ class Runtime:
             self.aprsd_inbound = AprsdInbound(
                 cfg.aprsd,
                 on_message=self._on_aprsd_message,
-                on_settle=lambda mid, state: self.bridge.settle_remote(mid, state),
+                on_settle=lambda mid, state, detail: self.bridge.settle_remote(
+                    "aprs", mid, state, detail
+                ),
                 on_status=self._on_aprsd_status,
             )
         self.radio_sources = [
@@ -645,7 +647,7 @@ class Runtime:
     def _on_delivery(self, d) -> None:
         logger.info(
             f"bridge #{d.id} {d.route.source}→{d.route.target} "
-            f"[{d.state}] attempts={d.attempts} {d.error}".rstrip()
+            f"[{d.label}] attempts={d.attempts} {d.error}".rstrip()
         )
         self._emit("on_delivery", d)
 

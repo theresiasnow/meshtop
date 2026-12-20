@@ -13,8 +13,10 @@ Safety properties of the sender (the tests pin each one):
   the whole request has a deadline;
 * the route comes from the configuration, never a default or a fallback;
 * the bearer token is read from a file for each request and never logged;
-* only ``201`` (written to the route) or an idempotent ``200`` for a ``sent``/``queued_to_tnc``/
-  ``acked`` message counts as sent; every other outcome raises, so the bridge records ``failed``.
+* only a ``2xx`` for a message APRSd has accepted counts, and the state it reports is passed on
+  (:class:`RemoteRef`): ``sent`` and ``acked`` read as such, ``queued_to_tnc`` and any state this
+  client does not know are only *accepted*, never sent or acked. A final failure state, an error
+  status or no message at all raises, so the bridge records ``failed``.
 
 On success APRSd's body is the bare message object; only errors wrap it as
 ``{"error": {...}, "message": {...}}``.
@@ -42,7 +44,7 @@ from pathlib import Path
 
 from loguru import logger
 
-from meshtop.bridge import Origin
+from meshtop.bridge import DeliveryState, Origin, RemoteRef
 from meshtop.config import AprsdConfig
 from meshtop.sources._sse import SseEvent, StreamReader, ascii_int, iter_sse, open_event_stream
 from meshtop.sources.meshtastic import TextMessage
@@ -54,14 +56,17 @@ _NETWORK_NAMES = {"mesh": "meshtastic", "js8call": "js8call", "aprs": "aprs"}
 _MAX_DETAIL = 200
 # A 200 repeats an earlier record; these final states mean it already left the radio.
 _TRANSMITTED = {"rejected", "expired"}
-# What APRSd may answer a 2xx send with. ``queued_to_tnc`` (RF) means written to the KISS TNC: it
-# is accepted, but neither on the air nor delivered, so the bridge records it as ``sent`` only and
-# never as ``acked``: only APRSd's later ``acked`` event settles it.
-_ACCEPTED = frozenset({"sent", "acked", "queued_to_tnc"})
+# A 2xx send that reports one of these is not a success: the message is already finally failed.
+# Any other state (``sent``, ``acked``, ``queued_to_tnc`` or one this client does not know) means
+# APRSd took the message; the bridge maps it (``queued_to_tnc`` is accepted by the KISS TNC, not
+# on the air, not delivered) and a later ``message.updated`` settles it.
+_FAILED_STATES = frozenset({"failed", "rejected", "expired"})
 
 _REJECTED = "APRSd rejected the token (check [aprsd] token_file)"
 _MAX_SNAPSHOT = 256 * 1024  # a list of _SNAPSHOT_LIMIT messages
 _SNAPSHOT_LIMIT = 100
+_RESYNC_LIMIT = 1000  # APRSd's maximum: a resync may have to cover a long gap
+_BYTES_PER_MESSAGE = 2560  # response cap per listed message (text is cut to 200 chars)
 _ID_RE = re.compile(r"^[A-Za-z0-9._:-]{1,64}$")
 _MAX_EVENT_ID = 10**17  # aprsd refuses a longer Last-Event-ID; never send it one
 _MAX_SEEN = 2000  # message ids remembered for de-duplication
@@ -147,21 +152,28 @@ class AprsdSender:
         )
 
     @staticmethod
-    def _accepted(status: int, data: object, dest: str, text: str, route: str | None) -> str:
+    def _accepted(status: int, data: object, dest: str, text: str, route: str | None) -> RemoteRef:
         state = data.get("state") if isinstance(data, dict) else None
-        if state in _ACCEPTED:
-            logger.info(f"APRSd accepted a {len(text)}-char message to {dest} via {route}")
-            return _clean(data.get("id", ""), 64)
+        if not isinstance(state, str):
+            state = None  # untrusted: a list or an object must not reach a set lookup
         if status == 200 and state in _TRANSMITTED:
             raise AprsdError(
                 f"APRSd already transmitted this message; its final state is {state!r}",
                 status=status,
                 permanent=True,
             )
-        raise AprsdError(
-            f"APRSd answered {status} but the message state is {_clean(state, 20)!r}",
-            status=status,
+        mid = data.get("id") if isinstance(data, dict) else None
+        if not isinstance(mid, str) or not _ID_RE.match(mid) or state in _FAILED_STATES:
+            raise AprsdError(
+                f"APRSd answered {status} but the message state is {_clean(state, 20)!r}",
+                status=status,
+            )
+        # Anything else APRSd took: report its own word for the state, never a stronger one.
+        remote_state = _clean(state, 20) if state else "unknown"
+        logger.info(
+            f"APRSd accepted a {len(text)}-char message to {dest} via {route}: {remote_state}"
         )
+        return RemoteRef(mid, remote_state)
 
     def _post(self, path: str, payload: dict) -> tuple[int, dict[str, str], object]:
         return _request(self._cfg, "POST", path, payload)
@@ -239,14 +251,16 @@ def _request(
 def client_ref(dest: str, text: str, origin: Origin, nonce: str = "") -> str:
     """A stable idempotency key (1-64 chars, ``[A-Za-z0-9._:-]``): a retry reuses it.
 
-    Derived from the origin network and id, the source message id and the destination, so one
-    Meshtastic message forwarded to two destinations gets two keys. A source with no message id
-    falls back to this process's nonce, the bridge delivery id and the text: stable across that
-    delivery's retries but never shared with a different message, so APRSd cannot answer an
-    unrelated message with an earlier record and report it sent.
+    Derived from the origin network and id, the source message id, the destination and a digest of
+    the text, so one Meshtastic message forwarded to two destinations gets two keys, and an
+    edited or colliding id can never answer a different text with an earlier record. A source
+    with no message id falls back to this process's nonce, the bridge delivery id and the text:
+    stable across that delivery's retries but never shared with a different message, so APRSd
+    cannot answer an unrelated message with an earlier record and report it sent.
     """
     ident = origin.message_id or f"{nonce}\x1f{origin.delivery_id}\x1f{text}"
-    basis = "\x1f".join((origin.network, origin.id, ident, dest))
+    body = hashlib.sha256(text.encode("utf-8", errors="replace")).hexdigest()
+    basis = "\x1f".join((origin.network, origin.id, ident, dest, body))
     return "mt-" + hashlib.sha256(basis.encode("utf-8", errors="replace")).hexdigest()[:32]
 
 
@@ -293,7 +307,7 @@ class AprsdMessage:
     text: str
     state: str
     route: str
-    created: datetime
+    created: datetime | None  # None: APRSd gave none, or none that can be trusted
 
 
 def _parse_message(obj: object) -> AprsdMessage | None:
@@ -303,14 +317,15 @@ def _parse_message(obj: object) -> AprsdMessage | None:
     mid, direction = obj.get("id"), obj.get("direction")
     if not isinstance(mid, str) or not _ID_RE.match(mid) or direction not in ("in", "out"):
         return None
-    created = datetime.now(UTC)
+    created = None  # never invented: how old a message is decides whether it may be forwarded
     raw_created = obj.get("created")
     if isinstance(raw_created, str):
         try:
             parsed = datetime.fromisoformat(raw_created)
-            created = parsed if parsed.tzinfo else parsed.replace(tzinfo=UTC)
         except ValueError:
-            pass
+            parsed = None
+        if parsed is not None and parsed.tzinfo is not None:  # a time with no zone is ambiguous
+            created = parsed.astimezone(UTC)
     return AprsdMessage(
         id=mid,
         direction=direction,
@@ -338,8 +353,10 @@ class AprsdInbound:
     """Follows APRSd's messages and events, read-only. Runs on its own daemon thread.
 
     ``on_message(text_message, live)`` gets each inbound message once (``live`` is False for one
-    found by listing, True when it arrived as an event). ``on_settle(id, state)`` reports the
-    final state (``acked``, ``rejected``, ``expired``, ``failed``) of an outbound message.
+    found by listing, True when it arrived as an event). ``on_settle(id, state, detail)`` reports
+    the final state of an outbound message: ``state`` is ACKED for APRSd's ``acked`` and FAILED
+    for ``rejected``/``expired``/``failed`` (``detail`` is APRSd's word). It returns True when it
+    used the report; a report nobody used is offered again when the message is listed again.
     ``on_status(status)`` reports connection health. Callbacks run on this client's thread and
     a failing callback is logged, never propagated.
 
@@ -353,7 +370,7 @@ class AprsdInbound:
         self,
         cfg: AprsdConfig,
         on_message: Callable[[TextMessage, bool], None],
-        on_settle: Callable[[str, str], None] | None = None,
+        on_settle: Callable[[str, DeliveryState, str], bool] | None = None,
         on_status: Callable[[AprsdStatus], None] | None = None,
     ) -> None:
         if not cfg.inbound:
@@ -465,11 +482,17 @@ class AprsdInbound:
         self._callsign = _clean(body.get("callsign", ""), 9).upper()
         self._info_ok = True
 
-    def _snapshot(self, resume_from: int | None = None) -> None:
-        body = self._get(f"/v1/messages?limit={_SNAPSHOT_LIMIT}", _MAX_SNAPSHOT)
+    def _snapshot(self, resume_from: int | None = None, limit: int = _SNAPSHOT_LIMIT) -> None:
+        cap = max(_MAX_SNAPSHOT, limit * _BYTES_PER_MESSAGE)
+        body = self._get(f"/v1/messages?limit={limit}", cap)
         msgs = body.get("messages") if isinstance(body, dict) else None
         if not isinstance(msgs, list):
             raise TypeError("unexpected APRSd response")
+        if len(msgs) >= limit:
+            # The list is newest first and has no way to continue past the limit.
+            logger.warning(
+                f"APRSd listed {len(msgs)} messages, its limit: older ones may be missed"
+            )
         top = 0
         for obj in reversed(msgs):  # the API lists newest first
             msg = _parse_message(obj)
@@ -537,6 +560,7 @@ class AprsdInbound:
         try:
             resp = self._open_stream()
             opened_at = time.monotonic()
+            self._failures = 0
             self._publish("live", "")
             for item in iter_sse(resp):
                 if self._stop.is_set():
@@ -587,7 +611,8 @@ class AprsdInbound:
             if now - self._last_resync < _RESYNC_MIN_GAP:
                 raise OSError("APRSd keeps asking for a resync")
             self._last_resync = now
-            self._snapshot(resume_from=n)
+            # Not ``since=<our id>``: a resync also means our id may be ahead of the server's.
+            self._snapshot(resume_from=n, limit=_RESYNC_LIMIT)
             return
         if n is not None:
             self._last_id = max(self._last_id, n)
@@ -628,7 +653,8 @@ class AprsdInbound:
             to_id=self._callsign,
             text=msg.text,
             channel=msg.route,
-            timestamp=msg.created,
+            timestamp=msg.created or datetime.now(UTC),  # for display only
+            timestamp_known=msg.created is not None,
             source_type="aprs",
             msg_id=msg.id,
         )
@@ -641,13 +667,16 @@ class AprsdInbound:
         key = (msg.id, msg.state)
         if self._on_settle is None or key in self._settled:
             return
-        self._settled[key] = None
-        while len(self._settled) > _MAX_SEEN:
-            self._settled.popitem(last=False)
+        state = DeliveryState.ACKED if msg.state == "acked" else DeliveryState.FAILED
         try:
-            self._on_settle(msg.id, msg.state)
+            used = self._on_settle(msg.id, state, msg.state)
         except Exception as e:
             logger.warning(f"APRSd settle callback failed: {type(e).__name__}: {e}")
+            return
+        if used is True:  # only a report that was used is final: else a later list may settle it
+            self._settled[key] = None
+            while len(self._settled) > _MAX_SEEN:
+                self._settled.popitem(last=False)
 
     # ------------------------------------------------------------------ status
 

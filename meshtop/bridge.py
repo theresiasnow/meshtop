@@ -6,7 +6,7 @@ Forwarding is opt-in and fail-closed:
 * only messages addressed *directly to this station* are relayed — broadcasts,
   group traffic and mail overheard for other stations are never forwarded;
 * the destination is the route's fixed, validated ``to_id`` (never the sender);
-* every forward is tracked as a ``Delivery`` (queued / sent / failed / acked).
+* every forward is tracked as a ``Delivery`` (queued / sent / accepted / failed / acked).
 """
 
 from __future__ import annotations
@@ -30,6 +30,7 @@ _DEDUP_WINDOW_S = 60.0  # same sender+text without a protocol id
 _ECHO_WINDOW_S = 600.0  # how long our own outbound text is remembered for loop detection
 _MAX_TRACKED = 2000
 _MAX_BODY = {"aprs": 67, "mesh": 200}  # APRS message text / Meshtastic payload bytes
+_MAX_EARLY = 200  # remote final states that arrived before the delivery knew its remote id
 
 
 class Sender(Protocol):
@@ -46,11 +47,27 @@ class Origin:
     delivery_id: int = 0  # this bridge's own id for the forward; stable across its retries
 
 
+class RemoteRef(str):
+    """The remote network's id for a message, carrying the state it reported with it.
+
+    A plain ``str`` to every caller that only wants the id; ``state`` is what the remote said at
+    the time of the hand-over (``""`` when the sender does not know).
+    """
+
+    state: str
+
+    def __new__(cls, remote_id: str = "", state: str = "") -> RemoteRef:
+        ref = super().__new__(cls, remote_id)
+        ref.state = state
+        return ref
+
+
 @runtime_checkable
 class ForwardingSender(Protocol):
     """Optional richer sender: gets the origin so a retry can be made idempotent.
 
-    Returns the remote network's own id for the message ("" when it has none).
+    Returns the remote network's own id for the message ("" when it has none), as a
+    :class:`RemoteRef` when it also knows the state the remote reported.
     """
 
     def send_forwarded(self, dest: str, text: str, origin: Origin) -> str: ...
@@ -58,9 +75,25 @@ class ForwardingSender(Protocol):
 
 class DeliveryState(StrEnum):
     QUEUED = "queued"
-    SENT = "sent"
+    SENT = "sent"  # the remote network says it left (written to the route)
+    ACCEPTED = "accepted"  # the remote took it, but it is not known to have left or arrived
     FAILED = "failed"
     ACKED = "acked"
+
+
+_FINAL = (DeliveryState.ACKED, DeliveryState.FAILED)
+_PENDING = (DeliveryState.SENT, DeliveryState.ACCEPTED)
+
+
+def _state_for(remote_state: str) -> DeliveryState:
+    """What a remote's own leg state means for a delivery. Only ``acked`` is delivered, only
+    ``sent`` (or a sender that reports none) is sent; ``queued_to_tnc`` and any state this client
+    does not know are merely accepted: they must never read as sent or acked."""
+    if remote_state == "acked":
+        return DeliveryState.ACKED
+    if remote_state in ("", "sent"):
+        return DeliveryState.SENT
+    return DeliveryState.ACCEPTED
 
 
 @dataclass
@@ -74,6 +107,14 @@ class Delivery:
     attempts: int = 0
     error: str = ""
     remote_id: str = ""  # the target network's id for the message, when its sender reports one
+    remote_state: str = ""  # the target network's own state for it (e.g. "queued_to_tnc")
+
+    @property
+    def label(self) -> str:
+        """The state for display; an accepted delivery says what the remote reported."""
+        if self.state is DeliveryState.ACCEPTED and self.remote_state:
+            return f"{self.state} ({self.remote_state})"
+        return str(self.state)
 
 
 def _digest(text: str) -> str:
@@ -101,6 +142,7 @@ class MessageBridge:
         self._lock = threading.Lock()
         self._seen: OrderedDict[tuple, float] = OrderedDict()
         self._echo: OrderedDict[tuple[str, str], float] = OrderedDict()
+        self._early: OrderedDict[tuple[str, str], tuple[DeliveryState, str]] = OrderedDict()
         self._counter = itertools.count(1)
         self.deliveries: deque[Delivery] = deque(maxlen=200)
 
@@ -134,7 +176,7 @@ class MessageBridge:
         """Adapters call this when the target network confirms receipt."""
         with self._lock:
             for d in self.deliveries:
-                if d.id == delivery_id and d.state is DeliveryState.SENT:
+                if d.id == delivery_id and d.state in _PENDING:
                     d.state = DeliveryState.ACKED
                     break
             else:
@@ -142,28 +184,29 @@ class MessageBridge:
         self._notify(d)
         return True
 
-    def settle_remote(self, remote_id: str, state: str) -> bool:
-        """The target network reports the final state of a message we handed it.
+    def settle_remote(
+        self, target: str, remote_id: str, state: DeliveryState, detail: str = ""
+    ) -> bool:
+        """The ``target`` network reports the final state of a message we handed it.
 
-        Only ``acked`` makes a delivery ACKED. ``rejected``, ``expired`` and ``failed`` make it
-        FAILED and never retryable: the message already left, so a retry would send it again.
-        A delivery only moves on from SENT; an event replayed later changes nothing.
+        ``state`` is ACKED or FAILED (the adapter maps its own vocabulary; ``detail`` is the
+        remote's word for a failure). A failure is never retryable: the message already left, so
+        a retry would send it again. A delivery only moves on from SENT or ACCEPTED, so a replayed
+        event changes nothing. Returns True when a delivery was settled. A final state for a
+        message no delivery knows yet is remembered briefly: the report can overtake the sender
+        returning the id (it is then applied the moment the id is recorded).
         """
-        if not remote_id:
+        if not remote_id or state not in _FINAL:
             return False
         with self._lock:
             for d in self.deliveries:
-                if d.remote_id == remote_id and d.state is DeliveryState.SENT:
+                if d.remote_id == remote_id and d.route.target == target and d.state in _PENDING:
+                    self._apply_final(d, state, detail)
                     break
             else:
-                return False
-            if state == "acked":
-                d.state = DeliveryState.ACKED
-            elif state in ("rejected", "expired", "failed"):
-                d.state = DeliveryState.FAILED
-                d.attempts = self._cfg.max_attempts
-                d.error = f"the {d.route.target} network reports the message {state}"
-            else:
+                self._early[(target, remote_id)] = (state, detail)
+                while len(self._early) > _MAX_EARLY:
+                    self._early.popitem(last=False)
                 return False
         self._notify(d)
         return True
@@ -244,9 +287,21 @@ class MessageBridge:
         self._attempt(d)
         return d
 
+    def _apply_final(self, d: Delivery, state: DeliveryState, detail: str) -> None:
+        """Caller holds the lock."""
+        d.state = state
+        if state is DeliveryState.ACKED:
+            d.remote_state = "acked"
+            d.error = ""
+        else:
+            d.remote_state = detail
+            d.attempts = self._cfg.max_attempts  # it already left: never send it again
+            d.error = f"the {d.route.target} network reports the message {detail or 'failed'}"
+
     def _attempt(self, d: Delivery) -> None:
         target = d.route.target
         d.attempts += 1
+        ref = None
         try:
             limit = _MAX_BODY.get(target)
             size = len(d.body.encode("utf-8")) if target == "mesh" else len(d.body)
@@ -263,26 +318,35 @@ class MessageBridge:
                     message_id=d.msg_id,
                     delivery_id=d.id,
                 )
-                d.remote_id = sender.send_forwarded(d.route.to_id, d.body, origin) or ""
+                ref = sender.send_forwarded(d.route.to_id, d.body, origin) or ""
             else:
                 sender.send_message(d.route.to_id, d.body)
         except Exception as e:
             if getattr(e, "permanent", False):
                 d.attempts = self._cfg.max_attempts  # retrying cannot succeed
-            d.state = DeliveryState.FAILED
-            d.error = str(e)
+            with self._lock:
+                d.state = DeliveryState.FAILED
+                d.error = str(e)
             logger.warning(
                 f"Bridge #{d.id} {d.route.source}→{target} failed "
                 f"(attempt {d.attempts}/{self._cfg.max_attempts}): {e}"
             )
         else:
-            d.state = DeliveryState.SENT
-            d.error = ""
+            remote_id = str(ref) if ref else ""
+            # The id and the state are recorded together: a report from the remote network that
+            # arrives meanwhile either sees both or is held until it can.
             with self._lock:
+                d.remote_id = remote_id
+                d.remote_state = getattr(ref, "state", "")
+                d.state = _state_for(d.remote_state)
+                d.error = ""
                 self._echo[(target, _digest(d.body))] = time.monotonic()
                 while len(self._echo) > _MAX_TRACKED:
                     self._echo.popitem(last=False)
-            logger.info(f"Bridge #{d.id} {d.route.source}→{target}: sent to {d.route.to_id}")
+                early = self._early.pop((target, remote_id), None) if remote_id else None
+                if early is not None and d.state in _PENDING:
+                    self._apply_final(d, *early)
+            logger.info(f"Bridge #{d.id} {d.route.source}→{target}: {d.label} for {d.route.to_id}")
         self._notify(d)
 
     def _notify(self, d: Delivery) -> None:

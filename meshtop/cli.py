@@ -10,6 +10,7 @@ from rich.markup import escape
 
 from meshtop.config import Config, ConnectionTarget, load_config, save_config
 from meshtop.runtime import ConnectionState, Listener, Runtime
+from meshtop.textutil import strip_controls
 
 app = typer.Typer(help="GPS bridge -- Meshtastic device to pi-star / APRS / gpsd / rigtop")
 console = Console()
@@ -34,9 +35,9 @@ class ConsoleListener(Listener):
 
     def on_text(self, m) -> None:
         # Escaped: the text can come from the public APRS network and must not be markup.
-        console.print(
-            f"[magenta]TXT[/]  \\[{escape(m.from_id)} -> {escape(m.to_id)}]: {escape(m.text)}"
-        )
+        # Control characters are removed too: a terminal acts on them (cursor moves, a CSI).
+        frm, to, text = (escape(strip_controls(v)) for v in (m.from_id, m.to_id, m.text))
+        console.print(f"[magenta]TXT[/]  \\[{frm} -> {to}]: {text}")
 
     def on_aprsd_status(self, status) -> None:
         detail = f": {escape(status.detail)}" if status.detail else ""
@@ -44,8 +45,8 @@ class ConsoleListener(Listener):
 
     def on_delivery(self, d) -> None:
         console.print(
-            f"[cyan]BRIDGE[/] #{d.id} {d.route.source}->{d.route.target} {d.state}"
-            f"{(' ' + escape(d.error)) if d.error else ''}"
+            f"[cyan]BRIDGE[/] #{d.id} {d.route.source}->{d.route.target} {escape(d.label)}"
+            f"{(' ' + escape(strip_controls(d.error))) if d.error else ''}"
         )
 
     def on_connection_state(self, state: ConnectionState, detail: str = "") -> None:

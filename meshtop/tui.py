@@ -33,6 +33,7 @@ from meshtop.config import ChannelConfig
 from meshtop.monitors.rigctld import RadioStatus
 from meshtop.position import Position
 from meshtop.sources.meshtastic import DeviceMetrics, NodeInfo, TextMessage, TraceRoute
+from meshtop.textutil import strip_controls
 
 if TYPE_CHECKING:
     from meshtop.config import Config
@@ -1041,7 +1042,7 @@ class MeshtopApp(App[None]):
         err = f" [dim]{escape(d.error)}[/]" if d.error else ""
         self.query_one("#msg-log", RichLog).write(
             f"[dim]{ts}[/]  [bold cyan]\\[BRIDGE][/] #{d.id} {d.route.source} [dim]→[/] "
-            f"{d.route.target}: {d.state}{err}"
+            f"{d.route.target}: {escape(d.label)}{err}"
         )
 
     def on_meshtop_app_js8_call_status(self, msg: Js8CallStatus) -> None:
@@ -1111,7 +1112,7 @@ class MeshtopApp(App[None]):
 
     def _handle_text(self, m: TextMessage) -> None:
         ts = datetime.now(UTC).strftime("%H:%M:%S")
-        ch = f" [dim]{m.channel}[/]" if m.channel else ""
+        ch = f" [dim]{escape(strip_controls(m.channel))}[/]" if m.channel else ""
         _src_tags = {
             "mesh": "[bold cyan]\\[MESH][/]",
             "aprs": "[bold yellow]\\[APRS][/]",
@@ -1120,8 +1121,8 @@ class MeshtopApp(App[None]):
         }
         src_tag = _src_tags.get(m.source_type, f"[dim]\\[{m.source_type}][/]")
         self.query_one("#msg-log", RichLog).write(
-            f"[dim]{ts}[/]  {src_tag}{escape(ch)}  [cyan]{escape(m.from_id)}[/] [dim]→[/] "
-            f"{escape(m.to_id)}\n  {escape(m.text)}"
+            f"[dim]{ts}[/]  {src_tag}{ch}  [cyan]{escape(strip_controls(m.from_id))}[/] "
+            f"[dim]→[/] {escape(strip_controls(m.to_id))}\n  {escape(strip_controls(m.text))}"
         )
 
     def _update_subtitle(self) -> None:

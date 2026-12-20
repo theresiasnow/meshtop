@@ -17,6 +17,7 @@ meshtop/
   runtime.py       # UI-independent core: sinks, radio sources, bridge, source connect/retry/stop
   config.py        # Pydantic models + TOML loader
   position.py      # Position dataclass (lat, lon, alt, speed, course, fix)
+  textutil.py      # strip_controls: C0/C1 removal for text from outside shown in a terminal
   sources/
     __init__.py
     serial.py      # USB-serial (Meshtastic device, pyserial)
