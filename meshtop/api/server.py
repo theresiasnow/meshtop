@@ -10,9 +10,11 @@ from __future__ import annotations
 import hmac
 import json
 import os
+import select
 import socket
 import socketserver
 import threading
+import time
 from collections.abc import Callable
 from datetime import UTC, datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -62,6 +64,16 @@ def _uint(raw: str) -> int | None:
     if raw.isascii() and raw.isdigit() and len(raw) <= 18:
         return int(raw)
     return None
+
+
+def _peer_closed(sock: socket.socket) -> bool:
+    """True when the client has closed or reset the connection (an event stream sends nothing)."""
+    try:
+        if not select.select([sock], [], [], 0)[0]:
+            return False
+        return sock.recv(1, socket.MSG_PEEK) == b""
+    except OSError:
+        return True
 
 
 def _digits(raw: str, what: str) -> int:
@@ -215,7 +227,9 @@ class _Handler(BaseHTTPRequestHandler):
         if not api.acquire_stream():
             raise ApiError(503, "too_many_streams", f"at most {MAX_STREAMS} event streams")
         log = api.state.events
+        stop = api.stop_event  # this start's event: a later restart cannot revive this stream
         try:
+            self.connection.setsockopt(socket.SOL_SOCKET, socket.SO_KEEPALIVE, 1)
             after = log.latest_id if given is None else given
             self.send_response(200)
             self.send_header("Content-Type", "text/event-stream")
@@ -224,9 +238,11 @@ class _Handler(BaseHTTPRequestHandler):
             self.end_headers()
             self.wfile.write(b"retry: 3000\n: connected\n\n")
             self.wfile.flush()
-            quiet = 0.0
-            while not api.stopping:
+            last_write = time.monotonic()
+            while not stop.is_set():
                 events, resync = log.wait(after, STREAM_POLL)
+                if _peer_closed(self.connection):
+                    return  # free the slot now, not at the next failed keepalive write
                 frames: list[str] = []
                 if resync:
                     after = log.latest_id
@@ -240,14 +256,16 @@ class _Handler(BaseHTTPRequestHandler):
                 if frames:
                     self.wfile.write("".join(frames).encode("utf-8"))
                     self.wfile.flush()
-                    quiet = 0.0
-                    continue
-                quiet += STREAM_POLL
-                if quiet >= STREAM_KEEPALIVE:
+                    last_write = time.monotonic()
+                elif time.monotonic() - last_write >= STREAM_KEEPALIVE:
                     self.wfile.write(b": keepalive\n\n")
                     self.wfile.flush()
-                    quiet = 0.0
+                    last_write = time.monotonic()
         except OSError:  # the client went away
+            return
+        except Exception:
+            # Headers are already sent: a second HTTP response would corrupt the stream. End it.
+            logger.exception("api: event stream failed")
             return
         finally:
             api.release_stream()
@@ -316,8 +334,9 @@ class ApiServer:
         self._stopping = threading.Event()
 
     @property
-    def stopping(self) -> bool:
-        return self._stopping.is_set()
+    def stop_event(self) -> threading.Event:
+        """Set when this start of the server is stopped; every start gets a fresh one."""
+        return self._stopping
 
     def acquire_stream(self) -> bool:
         with self._streams_lock:
@@ -340,7 +359,7 @@ class ApiServer:
         with self._lock:
             if self._httpd is not None:
                 return
-            self._stopping.clear()
+            self._stopping = threading.Event()
             path = Path(self.cfg.token_file) if self.cfg.token_file else default_token_path()
             self.token = load_or_create_token(path)  # raises ApiTokenError; never logged
             cls = type(

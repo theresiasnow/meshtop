@@ -222,3 +222,51 @@ def test_stopping_the_runtime_ends_open_streams(rt):
     else:
         pytest.fail("stream still open after stop()")
     st.close()
+
+
+def test_a_client_that_disconnects_while_idle_frees_its_slot_promptly(rt, monkeypatch):
+    monkeypatch.setattr("meshtop.api.server.MAX_STREAMS", 1)
+    monkeypatch.setattr("meshtop.api.server.STREAM_POLL", 0.05)
+    _opened(rt).close()  # no event is published and no keepalive is due
+    for _ in range(60):
+        again = Stream(rt)
+        if again.status == 200:
+            break
+        again.close()
+        time.sleep(0.05)
+    assert again.status == 200
+    again.close()
+
+
+def test_a_failure_after_the_headers_ends_the_stream_without_a_second_response(rt, monkeypatch):
+    def boom(self, ev):
+        raise ValueError("cannot serialise")
+
+    monkeypatch.setattr("meshtop.api.server.ApiServer.event_payload", boom)
+    st = _opened(rt)
+    rt.factory.last.emit_node(NodeInfo(node_id=OTHER))
+    rest = b""
+    try:
+        while chunk := st.sock.recv(4096):
+            rest += chunk
+    except TimeoutError:
+        pytest.fail("stream was left open")
+    assert b"HTTP/" not in st.buf + rest and b"event:" not in st.buf + rest
+    st.close()
+
+
+def test_a_restart_does_not_revive_streams_of_the_previous_start(rt):
+    st = _opened(rt)
+    rt.api_server.stop()
+    rt.api_server.start()  # immediately, inside the old stream's poll interval
+    deadline = time.monotonic() + 5
+    ended = False
+    while time.monotonic() < deadline:
+        try:
+            if st.frame() is None:
+                ended = True
+                break
+        except (TimeoutError, OSError):
+            continue
+    assert ended, "the old stream outlived its server start"
+    st.close()
