@@ -31,6 +31,12 @@ LOCAL = "!aaaaaaaa"
 OTHER = "!bbbbbbbb"
 
 
+@pytest.fixture(autouse=True)
+def _no_retry_pause(monkeypatch):
+    # These tests drive many connect/retry cycles; lift the production floor so they stay fast.
+    monkeypatch.setattr("meshtop.config.MIN_RETRY_DELAY", 0.0)
+
+
 def _cfg(**source) -> Config:
     return Config(
         source={"type": "serial", "retry_delay": 0, **source},
