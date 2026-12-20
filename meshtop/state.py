@@ -33,6 +33,7 @@ from meshtop.sources.meshtastic import DeviceMetrics, NodeInfo, TextMessage
 MESH_SOURCES = frozenset({"mesh", "mqtt"})
 DEFAULT_MAX_MESSAGES = 1000
 DEFAULT_MAX_EVENTS = 1000
+DEFAULT_MAX_NODES = 5000
 
 
 @dataclass(frozen=True)
@@ -126,13 +127,23 @@ class LinkStatus:
     live: bool  # data is arriving over a connected device link right now
 
 
+def _heard_key(dt: datetime | None) -> datetime:
+    if dt is None:
+        return datetime.min.replace(tzinfo=UTC)  # never heard: first to go
+    return dt if dt.tzinfo else dt.replace(tzinfo=UTC)
+
+
 def _heard_via(source_type: str) -> str:
     return "mqtt" if source_type == "mqtt" else "device"
 
 
 class MeshState(Listener):
     def __init__(
-        self, *, max_messages: int = DEFAULT_MAX_MESSAGES, max_events: int = DEFAULT_MAX_EVENTS
+        self,
+        *,
+        max_messages: int = DEFAULT_MAX_MESSAGES,
+        max_events: int = DEFAULT_MAX_EVENTS,
+        max_nodes: int = DEFAULT_MAX_NODES,
     ) -> None:
         self.events = EventLog(max_events)
         self._lock = threading.RLock()
@@ -140,6 +151,7 @@ class MeshState(Listener):
         self._messages: OrderedDict[str, MessageRecord] = OrderedDict()
         self._by_native: dict[tuple[str, str], str] = {}
         self._max_messages = max_messages
+        self._max_nodes = max_nodes
         self._local_id = ""
         self._local_fix: Position | None = None
         self._state = ConnectionState.IDLE
@@ -223,7 +235,7 @@ class MeshState(Listener):
         # Observations stored before the id was known may belong to the local node.
         for nid, rec in self._nodes.items():
             if rec.position:
-                rec.position.kind = "local" if node_id and nid == node_id else "remote"
+                rec.position.kind = self._kind(nid, rec.position.source, node_id)
 
     def on_connection_state(self, state: ConnectionState, detail: str = "") -> None:
         with self._lock:
@@ -249,6 +261,7 @@ class MeshState(Listener):
                 rec.info = new
                 rec.heard_via = _heard_via(n.source_type)
             else:
+                self._make_room()
                 self._nodes[new.node_id] = NodeRecord(new, _heard_via(n.source_type))
             self.events.publish("node.updated", {"node_id": new.node_id})
 
@@ -305,11 +318,30 @@ class MeshState(Listener):
 
     # ------------------------------------------------------------------ internals
 
+    @staticmethod
+    def _kind(node_id: str, source: str, local_id: str) -> str:
+        # Only a position that came over the device link can be the local node's own: an MQTT
+        # packet may carry any node id, including ours.
+        return "local" if local_id and node_id == local_id and source == "mesh" else "remote"
+
     def _node(self, node_id: str) -> NodeRecord:
         rec = self._nodes.get(node_id)
         if rec is None:
+            self._make_room()
             rec = self._nodes[node_id] = NodeRecord(NodeInfo(node_id=node_id))
         return rec
+
+    def _make_room(self) -> None:
+        """Keep the node table bounded: drop the longest-silent node, never the local one."""
+        if len(self._nodes) < self._max_nodes:
+            return
+        oldest = min(
+            (nid for nid in self._nodes if nid != self._local_id),
+            key=lambda nid: _heard_key(self._nodes[nid].info.last_heard),
+            default=None,
+        )
+        if oldest is not None:
+            del self._nodes[oldest]
 
     def _observe(self, pos: Position) -> None:
         if not pos.node_id:
@@ -324,7 +356,7 @@ class MeshState(Listener):
             alt=pos.alt,
             observed=ts,
             source=pos.source,
-            kind="local" if self._local_id and pos.node_id == self._local_id else "remote",
+            kind=self._kind(pos.node_id, pos.source, self._local_id),
         )
         self.events.publish("position.updated", {"node_id": pos.node_id})
 
