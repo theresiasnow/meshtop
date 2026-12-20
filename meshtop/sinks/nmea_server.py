@@ -84,6 +84,10 @@ class NmeaServer:
         self._accept_thread: threading.Thread | None = None
 
     @property
+    def port(self) -> int:
+        return self._cfg.port
+
+    @property
     def client_count(self) -> int:
         with self._lock:
             return len(self._clients)
