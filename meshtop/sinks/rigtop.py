@@ -17,6 +17,14 @@ class RigtopSink:
             NmeaServerConfig(enabled=cfg.enabled, host=cfg.host, port=cfg.port)
         )
 
+    @property
+    def port(self) -> int:
+        return self._server.port
+
+    @property
+    def client_count(self) -> int:
+        return self._server.client_count
+
     def start(self) -> None:
         self._server.start()
 

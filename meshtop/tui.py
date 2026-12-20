@@ -317,17 +317,27 @@ class SinksPanel(Static):
                 "NMEA srv",
                 "tcp",
                 "listening",
-                f"  {nc} client{'s' if nc != 1 else ''}  :10110",
+                f"  {nc} client{'s' if nc != 1 else ''}  :{nmea.port}",
             )
 
         if gpsd is not None:
             nc = gpsd.client_count
-            row(True, "gpsd", "tcp", "listening", f"  {nc} client{'s' if nc != 1 else ''}  :2947")
+            row(
+                True,
+                "gpsd",
+                "tcp",
+                "listening",
+                f"  {nc} client{'s' if nc != 1 else ''}  :{gpsd.port}",
+            )
 
         if rigtop is not None:
-            nc = rigtop._server.client_count
+            nc = rigtop.client_count
             row(
-                True, "rigtop", "tcp", "listening", f"  {nc} client{'s' if nc != 1 else ''}  :10111"
+                True,
+                "rigtop",
+                "tcp",
+                "listening",
+                f"  {nc} client{'s' if nc != 1 else ''}  :{rigtop.port}",
             )
 
         if tnc_enabled:
