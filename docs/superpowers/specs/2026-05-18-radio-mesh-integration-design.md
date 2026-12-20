@@ -77,7 +77,7 @@ host = "localhost"
 port = 8001           # Direwolf KISSPORT
 callsign = "N0CALL"
 ssid = 9
-beacon_interval = 600
+beacon_interval = 600  # opt-in example; the default is 0 (no beacon), see meshtop#22
 
 [js8call]
 enabled = false

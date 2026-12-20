@@ -111,7 +111,7 @@ class SourceConfig(BaseModel):
 
 
 class NmeaServerConfig(BaseModel):
-    enabled: bool = True
+    enabled: bool = False  # opt-in: a listener is only opened when asked for
     host: str = "127.0.0.1"  # listen address; use "0.0.0.0" explicitly to serve other machines
     port: int = 10110
 
@@ -127,7 +127,7 @@ class AprsConfig(BaseModel):
 
 
 class GpsdConfig(BaseModel):
-    enabled: bool = True
+    enabled: bool = False  # opt-in: a listener is only opened when asked for
     host: str = "127.0.0.1"  # listen address; use "0.0.0.0" explicitly to serve other machines
     port: int = 2947
 
@@ -138,13 +138,26 @@ class RigtopConfig(BaseModel):
     port: int = 10111
 
 
+MIN_BEACON_INTERVAL = 60  # seconds; shortest RF beacon period accepted
+
+
 class TncSourceConfig(BaseModel):
     enabled: bool = False
     host: str = "localhost"
     port: int = 8001  # Direwolf default KISS TCP port
     callsign: str = "N0CALL"
     ssid: int = 0
-    beacon_interval: int = 600  # seconds; 0 = off
+    beacon_interval: int = 0  # seconds; 0 = off. Beaconing keys RF, so it is opt-in
+
+    @field_validator("beacon_interval")
+    @classmethod
+    def _beacon_interval_is_sane(cls, v: int) -> int:
+        # A typo such as `6` would key the transmitter every 6 s. 0 means off.
+        if v != 0 and v < MIN_BEACON_INTERVAL:
+            raise ValueError(
+                f"beacon_interval must be 0 (off) or at least {MIN_BEACON_INTERVAL} s, got {v}"
+            )
+        return v
 
 
 class Js8CallSourceConfig(BaseModel):
@@ -283,7 +296,30 @@ def load_config(path: Path) -> Config:
             "[bridge] mesh_to_*/..._to_mesh flags are no longer supported and are ignored; "
             "define explicit [[bridge.routes]] entries to enable forwarding"
         )
+    _warn_changed_defaults(data)
     return Config.model_validate(data)
+
+
+def _warn_changed_defaults(data: dict) -> None:
+    """Tell a user whose file relied on a default that is now off, instead of silently dropping it.
+
+    ``[nmea_server]`` and ``[gpsd]`` used to default to enabled, and ``[tnc]`` to a 600 s beacon.
+    """
+    from loguru import logger
+
+    for table in ("nmea_server", "gpsd"):
+        section = data.get(table)
+        if isinstance(section, dict) and "enabled" not in section:
+            logger.warning(
+                f"[{table}] has no 'enabled' key: it is now off by default (it used to be on). "
+                f"Set enabled = true to keep it."
+            )
+    tnc = data.get("tnc")
+    if isinstance(tnc, dict) and tnc.get("enabled") and "beacon_interval" not in tnc:
+        logger.warning(
+            "[tnc] has no 'beacon_interval': position beacons are now off by default "
+            "(they used to be sent every 600 s). Set beacon_interval = 600 to keep them."
+        )
 
 
 def save_config(cfg: Config, path: Path) -> None:

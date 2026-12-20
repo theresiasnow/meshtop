@@ -518,7 +518,7 @@ def test_lora_without_device_host_cannot_send(monkeypatch):
 def test_stop_closes_sockets_threads_and_is_idempotent():
     cfg = Config(
         source={"type": "serial", "retry_delay": 0},
-        nmea_server=NmeaServerConfig(port=0),
+        nmea_server=NmeaServerConfig(enabled=True, port=0),
         gpsd={"enabled": False},
     )
     factory = Factory()
@@ -1001,6 +1001,24 @@ def test_tui_listener_forwards_every_event():
 # ── #33: saving the config must not persist the live connection target ────────
 
 _FILE_TARGET = '[source.lora]\ndevice_host = "192.168.1.100"\n'  # appended to the test TOML
+
+
+def test_default_runtime_binds_no_socket_and_starts_no_sink(monkeypatch):
+    import socket
+
+    def no_bind(self, *a, **k):
+        raise AssertionError("default config opened a listener")
+
+    monkeypatch.setattr(socket.socket, "bind", no_bind)
+    rt = Runtime(Config())
+    assert rt.sinks == []
+    assert rt.radio_sources == []
+    assert rt.active_summary() == []
+    rt.start()
+    try:
+        assert rt._threads == []  # no worker, sink or beacon thread was started
+    finally:
+        rt.stop()
 
 
 def test_connection_target_covers_every_field_the_runtime_or_tui_assigns():
