@@ -6,9 +6,41 @@ from meshtop.config import Config, SourceConfig, expand_psk, load_config
 def test_default_config():
     cfg = Config()
     assert cfg.source.type == "none"
-    assert cfg.nmea_server.enabled is True
-    assert cfg.gpsd.enabled is True
+    assert cfg.nmea_server.enabled is False
+    assert cfg.gpsd.enabled is False
     assert cfg.aprs.enabled is False
+
+
+def test_default_config_enables_nothing_that_listens_or_transmits():
+    cfg = Config()
+    assert not any(
+        (
+            cfg.nmea_server.enabled,
+            cfg.gpsd.enabled,
+            cfg.rigtop.enabled,
+            cfg.aprs.enabled,
+            cfg.tnc.enabled,
+            cfg.js8call.enabled,
+            cfg.radio.enabled,
+        )
+    )
+    assert cfg.tnc.beacon_interval == 0  # enabling the TNC alone must not key the radio
+    assert cfg.bridge.routes == []
+
+
+def test_example_config_is_safe_to_copy():
+    """Copying meshtop.example.toml verbatim must not start a listener or transmit.
+
+    Read as raw TOML: the file carries a placeholder PSK that ``load_config`` rightly rejects.
+    """
+    import tomllib
+    from pathlib import Path
+
+    path = Path(__file__).resolve().parent.parent / "meshtop.example.toml"
+    data = tomllib.loads(path.read_text(encoding="utf-8"))
+    for section in ("nmea_server", "gpsd", "aprs", "rigtop", "tnc", "js8call"):
+        assert data[section]["enabled"] is False, section
+    assert data["tnc"]["beacon_interval"] == 0
 
 
 def test_expand_psk_default():

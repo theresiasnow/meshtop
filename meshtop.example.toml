@@ -30,12 +30,12 @@ encrypted = true
 key       = "base64-psk-here"    # AQ== = Meshtastic default · 16-byte b64 = AES-128 · 32-byte b64 = AES-256
 
 [nmea_server]
-enabled = true
+enabled = false         # opt-in; the rigtop sink below has its own port
 host    = "127.0.0.1"    # loopback only; set "0.0.0.0" to let pi-star on another machine connect
 port    = 10110          # pi-star points here
 
 [aprs]
-enabled   = true
+enabled   = false         # opt-in: uploads your position to APRS-IS
 callsign  = "SM5XYZ-9"
 passcode  = 12345
 server    = "rotate.aprs2.net"
@@ -43,7 +43,7 @@ port      = 14580
 interval  = 60           # seconds between beacons
 
 [gpsd]
-enabled = true
+enabled = false         # opt-in
 host    = "127.0.0.1"    # loopback only; set "0.0.0.0" to expose to other machines
 port    = 2947
 
@@ -59,7 +59,7 @@ host             = "localhost"
 port             = 8001             # Direwolf KISSPORT (kissport 8001 in Direwolf.conf)
 callsign         = "N0CALL"
 ssid             = 9
-beacon_interval  = 600              # auto-beacon position every N seconds; 0 = off
+beacon_interval  = 0                # 0 = no beacon (default). N > 0 transmits your position on RF every N seconds
 
 # ── JS8Call two-way messaging ─────────────────────────────────────────────────
 [js8call]

@@ -111,7 +111,7 @@ class SourceConfig(BaseModel):
 
 
 class NmeaServerConfig(BaseModel):
-    enabled: bool = True
+    enabled: bool = False  # opt-in: a listener is only opened when asked for
     host: str = "127.0.0.1"  # listen address; use "0.0.0.0" explicitly to serve other machines
     port: int = 10110
 
@@ -127,7 +127,7 @@ class AprsConfig(BaseModel):
 
 
 class GpsdConfig(BaseModel):
-    enabled: bool = True
+    enabled: bool = False  # opt-in: a listener is only opened when asked for
     host: str = "127.0.0.1"  # listen address; use "0.0.0.0" explicitly to serve other machines
     port: int = 2947
 
@@ -144,7 +144,7 @@ class TncSourceConfig(BaseModel):
     port: int = 8001  # Direwolf default KISS TCP port
     callsign: str = "N0CALL"
     ssid: int = 0
-    beacon_interval: int = 600  # seconds; 0 = off
+    beacon_interval: int = 0  # seconds; 0 = off. Beaconing keys RF, so it is opt-in
 
 
 class Js8CallSourceConfig(BaseModel):

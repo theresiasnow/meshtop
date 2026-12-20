@@ -76,6 +76,17 @@ Up/down arrows in the command bar navigate command history.
 
 meshtop reads `meshtop.toml` from the current directory (or pass `--config <path>`). Copy `meshtop.example.toml` as a starting point.
 
+**Nothing listens or transmits unless you turn it on.** With no config file, meshtop opens no
+NMEA, gpsd or rigtop port, uploads nothing to APRS-IS and does not beacon on RF. Enable each output
+explicitly: `[nmea_server]`, `[gpsd]`, `[rigtop]`, `[aprs]`, and a Direwolf `[tnc]` with
+`beacon_interval > 0`.
+
+> **Upgrading:** `[nmea_server]` and `[gpsd]` used to default to enabled, and `[tnc]` to a 600 s
+> beacon. If you relied on that, add `enabled = true` to `[nmea_server]` / `[gpsd]` and
+> `beacon_interval = 600` to `[tnc]`. A config that already sets these keys is unchanged. The
+> rigtop sink uses its own port (10111), so it does not conflict with a standalone Rigtop that
+> serves NMEA/gpsd on 10110/2947.
+
 ### Encryption keys (PSK)
 
 Keys are base64-encoded and set in the TOML file or via the `channel` command in the TUI.
