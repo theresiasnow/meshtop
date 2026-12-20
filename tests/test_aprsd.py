@@ -196,7 +196,7 @@ def test_a_source_without_a_message_id_never_shares_a_key_between_messages():
 # ── truthful outcomes ────────────────────────────────────────────────────────
 
 
-@pytest.mark.parametrize("state", ["sent", "acked"])
+@pytest.mark.parametrize("state", ["sent", "acked", "queued_to_tnc"])
 def test_201_with_a_sent_or_acked_message_is_success(aprsd, tmp_path, state):
     aprsd.state = state
     remote_id = _sender(aprsd, tmp_path).send_forwarded("SM0ABC", "x", ORIGIN)
@@ -627,3 +627,24 @@ def test_runtime_with_aprsd_sends_nothing_at_construction_or_start(aprsd, tmp_pa
 
 def test_runtime_without_aprsd_has_no_sender():
     assert Runtime(Config()).aprsd_sender is None
+
+
+def test_a_queued_to_tnc_message_is_accepted_but_only_sent_never_acked(aprsd, tmp_path):
+    """An RF send APRSd wrote to the KISS TNC is accepted-pending: not failed, not retried, and
+    not reported delivered. Only APRSd's later ``acked`` makes the delivery ACKED."""
+    aprsd.state = "queued_to_tnc"
+    bridge = _bridge(aprsd, tmp_path)
+    (d,) = bridge.route(_mesh_msg("hello"))
+    assert d.state.value == "sent" and d.attempts == 1 and d.remote_id.startswith("01X")
+    assert bridge.retry_failed() == [] and len(aprsd.requests) == 1  # nothing is sent twice
+    for still_pending in ("queued_to_tnc", "sent"):
+        assert bridge.settle_remote(d.remote_id, still_pending) is False
+        assert d.state.value == "sent"
+    assert bridge.settle_remote(d.remote_id, "acked") is True and d.state.value == "acked"
+
+
+def test_a_repeat_of_a_queued_to_tnc_message_is_accepted_as_200(aprsd, tmp_path):
+    aprsd.state = "queued_to_tnc"
+    s = _sender(aprsd, tmp_path)
+    first = s.send_forwarded("SM0ABC", "x", ORIGIN)
+    assert s.send_forwarded("SM0ABC", "x", ORIGIN) == first

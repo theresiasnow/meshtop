@@ -142,6 +142,32 @@ class MessageBridge:
         self._notify(d)
         return True
 
+    def settle_remote(self, remote_id: str, state: str) -> bool:
+        """The target network reports the final state of a message we handed it.
+
+        Only ``acked`` makes a delivery ACKED. ``rejected``, ``expired`` and ``failed`` make it
+        FAILED and never retryable: the message already left, so a retry would send it again.
+        A delivery only moves on from SENT; an event replayed later changes nothing.
+        """
+        if not remote_id:
+            return False
+        with self._lock:
+            for d in self.deliveries:
+                if d.remote_id == remote_id and d.state is DeliveryState.SENT:
+                    break
+            else:
+                return False
+            if state == "acked":
+                d.state = DeliveryState.ACKED
+            elif state in ("rejected", "expired", "failed"):
+                d.state = DeliveryState.FAILED
+                d.attempts = self._cfg.max_attempts
+                d.error = f"the {d.route.target} network reports the message {state}"
+            else:
+                return False
+        self._notify(d)
+        return True
+
     # ----------------------------------------------------------------- private
 
     def _matching_routes(self, msg: TextMessage) -> list[BridgeRoute]:

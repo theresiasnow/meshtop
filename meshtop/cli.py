@@ -6,6 +6,7 @@ from pathlib import Path
 import typer
 from loguru import logger
 from rich.console import Console
+from rich.markup import escape
 
 from meshtop.config import Config, ConnectionTarget, load_config, save_config
 from meshtop.runtime import ConnectionState, Listener, Runtime
@@ -32,7 +33,20 @@ class ConsoleListener(Listener):
         console.print(f"[blue]NODE[/] {n.long_name} ({n.short_name})  id={n.node_id}")
 
     def on_text(self, m) -> None:
-        console.print(f"[magenta]TXT[/]  [{m.from_id} -> {m.to_id}]: {m.text}")
+        # Escaped: the text can come from the public APRS network and must not be markup.
+        console.print(
+            f"[magenta]TXT[/]  \\[{escape(m.from_id)} -> {escape(m.to_id)}]: {escape(m.text)}"
+        )
+
+    def on_aprsd_status(self, status) -> None:
+        detail = f": {escape(status.detail)}" if status.detail else ""
+        console.print(f"[cyan]APRSD[/] {escape(status.state)}{detail}")
+
+    def on_delivery(self, d) -> None:
+        console.print(
+            f"[cyan]BRIDGE[/] #{d.id} {d.route.source}->{d.route.target} {d.state}"
+            f"{(' ' + escape(d.error)) if d.error else ''}"
+        )
 
     def on_connection_state(self, state: ConnectionState, detail: str = "") -> None:
         if state in (ConnectionState.FAILED, ConnectionState.DISCONNECTED) and detail:
@@ -73,6 +87,12 @@ class TuiListener(Listener):
 
     def on_tnc_status(self, connected: bool) -> None:
         self._app.on_tnc_status(connected)
+
+    def on_aprsd_status(self, status) -> None:
+        self._app.on_aprsd_status(status)
+
+    def on_delivery(self, d) -> None:
+        self._app.on_delivery(d)
 
     def on_js8call_status(self, connected: bool) -> None:
         self._app.on_js8call_status(connected)

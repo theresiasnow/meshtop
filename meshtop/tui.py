@@ -9,6 +9,7 @@ from collections.abc import Callable
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, ClassVar
 
+from rich.markup import escape
 from rich.text import Text
 from textual import events
 from textual.app import App, ComposeResult
@@ -264,6 +265,7 @@ class SinksPanel(Static):
         tnc_connected: bool = False,
         js8call_enabled: bool = False,
         js8call_connected: bool = False,
+        aprsd_state: str | None = None,
     ) -> None:
         txt = Text()
 
@@ -321,6 +323,9 @@ class SinksPanel(Static):
         if js8call_enabled:
             status = "connected" if js8call_connected else "connecting"
             row(js8call_connected, "JS8Call", "api", status)
+        if aprsd_state is not None:
+            # Only "live" is live data: polling is fresh but slower, anything else is stale.
+            row(aprsd_state in ("live", "polling"), "APRSd", "http", aprsd_state)
 
         self.update(txt)
 
@@ -787,6 +792,16 @@ class MeshtopApp(App[None]):
             super().__init__()
             self.connected = connected
 
+    class AprsdStatusReceived(Message):
+        def __init__(self, status) -> None:
+            super().__init__()
+            self.status = status
+
+    class DeliveryChanged(Message):
+        def __init__(self, d) -> None:
+            super().__init__()
+            self.d = d
+
     class Js8CallStatus(Message):
         def __init__(self, connected: bool) -> None:
             super().__init__()
@@ -824,6 +839,7 @@ class MeshtopApp(App[None]):
         self._local_node_short: str = ""
         self._tnc_connected = False
         self._js8call_connected = False
+        self._aprsd_state: str | None = "connecting" if cfg.aprsd.inbound else None
         self._radio_status: RadioStatus | None = None
         self._rigctld_connected = False
         # node_id -> NodeInfo, insertion order = heard order
@@ -927,6 +943,7 @@ class MeshtopApp(App[None]):
             tnc_connected=self._tnc_connected,
             js8call_enabled=self._cfg.js8call.enabled,
             js8call_connected=self._js8call_connected,
+            aprsd_state=self._aprsd_state,
         )
 
     # ── Thread-safe callbacks (post non-blocking messages to the event loop) ──
@@ -963,6 +980,12 @@ class MeshtopApp(App[None]):
 
     def on_js8call_status(self, connected: bool) -> None:
         self.post_message(MeshtopApp.Js8CallStatus(connected))
+
+    def on_aprsd_status(self, status) -> None:
+        self.post_message(MeshtopApp.AprsdStatusReceived(status))
+
+    def on_delivery(self, d) -> None:
+        self.post_message(MeshtopApp.DeliveryChanged(d))
 
     # ── Message handlers (run on the event loop) ──────────────────────────────
 
@@ -1007,6 +1030,19 @@ class MeshtopApp(App[None]):
     def on_meshtop_app_tnc_status(self, msg: TncStatus) -> None:
         self._tnc_connected = msg.connected
         self._refresh_sinks()
+
+    def on_meshtop_app_aprsd_status_received(self, msg: AprsdStatusReceived) -> None:
+        self._aprsd_state = msg.status.state
+        self._refresh_sinks()
+
+    def on_meshtop_app_delivery_changed(self, msg: DeliveryChanged) -> None:
+        d = msg.d
+        ts = datetime.now(UTC).strftime("%H:%M:%S")
+        err = f" [dim]{escape(d.error)}[/]" if d.error else ""
+        self.query_one("#msg-log", RichLog).write(
+            f"[dim]{ts}[/]  [bold cyan]\\[BRIDGE][/] #{d.id} {d.route.source} [dim]→[/] "
+            f"{d.route.target}: {d.state}{err}"
+        )
 
     def on_meshtop_app_js8_call_status(self, msg: Js8CallStatus) -> None:
         self._js8call_connected = msg.connected
@@ -1084,7 +1120,8 @@ class MeshtopApp(App[None]):
         }
         src_tag = _src_tags.get(m.source_type, f"[dim]\\[{m.source_type}][/]")
         self.query_one("#msg-log", RichLog).write(
-            f"[dim]{ts}[/]  {src_tag}{ch}  [cyan]{m.from_id}[/] [dim]→[/] {m.to_id}\n  {m.text}"
+            f"[dim]{ts}[/]  {src_tag}{escape(ch)}  [cyan]{escape(m.from_id)}[/] [dim]→[/] "
+            f"{escape(m.to_id)}\n  {escape(m.text)}"
         )
 
     def _update_subtitle(self) -> None:

@@ -61,19 +61,25 @@ callsign         = "N0CALL"
 ssid             = 9
 beacon_interval  = 0                # 0 = no beacon (default). N >= 60 transmits your position on RF every N seconds
 
-# ── APRSd messaging (outbound) ───────────────────────────────────────────────
-# Sends bridge messages to the standalone APRSd service instead of meshtop's own TNC. APRSd owns
-# APRS: routes, ACKs, retries, rate limits. Use this OR [tnc], not both. Off by default; nothing
-# is sent unless a [[bridge.routes]] entry targets "aprs".
-# WARNING: forwarded mesh messages become public: in the clear on the air (rf), or published and
-# archived online (aprs-is). acknowledge_public = true says you accept that.
+# ── APRSd (the standalone APRS service) ──────────────────────────────────────
+# APRSd owns APRS: routes, ACKs, retries, rate limits. Use APRSd OR [tnc], not both.
+# Two separate opt-ins, both off by default:
+#   inbound = true  READ-ONLY. Shows APRSd's inbound messages, settles bridge deliveries from its
+#                   ACKs and shows route state. It only issues GET requests and cannot transmit.
+#                   Needs only url + token_file. If APRSd is down the mesh side is unaffected.
+#   enabled = true  OUTBOUND. Lets a [[bridge.routes]] entry targeting "aprs" hand messages to
+#                   APRSd. Needs route + acknowledge_public too.
+# WARNING (outbound): forwarded mesh messages become public: in the clear on the air (rf), or
+# published and archived online (aprs-is). acknowledge_public = true says you accept that.
 [aprsd]
 enabled    = false
+inbound    = false
 url        = "http://127.0.0.1:8745"   # plain http, loopback IP only ("localhost" is refused)
-# token_file         = "/path/to/aprsd/token"   # the token file APRSd wrote (required when enabled)
-# route              = "rf"                     # REQUIRED when enabled: "aprs-is" or "rf" (no default)
-# acknowledge_public = true                     # REQUIRED when enabled
-timeout    = 5.0                        # seconds, total per request (blocks mesh receive meanwhile)
+# token_file         = "/path/to/aprsd/token"   # the token file APRSd wrote (required when either is on)
+# route              = "rf"                     # outbound only, REQUIRED then: "aprs-is" or "rf" (no default)
+# acknowledge_public = true                     # outbound only, REQUIRED then
+timeout       = 5.0                     # seconds, total per request (outbound blocks mesh receive meanwhile)
+poll_interval = 5.0                     # inbound: seconds between lists when the event stream is unavailable
 
 # ── JS8Call two-way messaging ─────────────────────────────────────────────────
 [js8call]
