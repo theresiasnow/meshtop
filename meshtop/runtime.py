@@ -81,6 +81,7 @@ class Listener:
     def on_radio_status(self, status) -> None: ...
     def on_rigctld_connected(self, connected: bool) -> None: ...
     def on_delivery(self, delivery) -> None: ...
+    def on_aprsd_status(self, status) -> None: ...
 
 
 def build_source(
@@ -236,7 +237,21 @@ class Runtime:
                 on_radio_status=lambda s: self._emit("on_radio_status", s),
                 on_connected=lambda ok: self._emit("on_rigctld_connected", ok),
             )
-        self.radio_sources = [r for r in (self.tnc_src, self.js8call_src, self.rigctld_mon) if r]
+        self.aprsd_inbound = None
+        if cfg.aprsd.inbound:  # construction never touches the network
+            from meshtop.sources.aprsd_api import AprsdInbound
+
+            self.aprsd_inbound = AprsdInbound(
+                cfg.aprsd,
+                on_message=self._on_aprsd_message,
+                on_settle=lambda mid, state, detail: self.bridge.settle_remote(
+                    "aprs", mid, state, detail
+                ),
+                on_status=self._on_aprsd_status,
+            )
+        self.radio_sources = [
+            r for r in (self.tnc_src, self.js8call_src, self.rigctld_mon, self.aprsd_inbound) if r
+        ]
 
         # Bridge
         senders: dict[str, Any] = {"mesh": _MeshSender(self)}
@@ -302,7 +317,9 @@ class Runtime:
             else:
                 lines.append(f"{base} — no beacon")
         if cfg.aprsd.enabled:
-            lines.append(f"APRSd messaging {cfg.aprsd.url} route={cfg.aprsd.route} (outbound only)")
+            lines.append(f"APRSd messaging {cfg.aprsd.url} route={cfg.aprsd.route} (outbound)")
+        if cfg.aprsd.inbound:
+            lines.append(f"APRSd inbound {cfg.aprsd.url} (read-only: messages, ACKs, route state)")
         if cfg.js8call.enabled:
             lines.append(f"JS8Call {cfg.js8call.host}:{cfg.js8call.port}")
         if cfg.radio.enabled:
@@ -620,10 +637,17 @@ class Runtime:
         self._emit("on_text", m)
         self.bridge.route(m)
 
+    def _on_aprsd_message(self, m, live: bool) -> None:
+        """An inbound APRS message from APRSd: shown, never forwarded (that is the bridge's job)."""
+        self._emit("on_text", m)
+
+    def _on_aprsd_status(self, status) -> None:
+        self._emit("on_aprsd_status", status)
+
     def _on_delivery(self, d) -> None:
         logger.info(
             f"bridge #{d.id} {d.route.source}→{d.route.target} "
-            f"[{d.state}] attempts={d.attempts} {d.error}".rstrip()
+            f"[{d.label}] attempts={d.attempts} {d.error}".rstrip()
         )
         self._emit("on_delivery", d)
 

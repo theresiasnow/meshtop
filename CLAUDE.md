@@ -17,13 +17,15 @@ meshtop/
   runtime.py       # UI-independent core: sinks, radio sources, bridge, source connect/retry/stop
   config.py        # Pydantic models + TOML loader
   position.py      # Position dataclass (lat, lon, alt, speed, course, fix)
+  textutil.py      # strip_controls: C0/C1 removal for text from outside shown in a terminal
   sources/
     __init__.py
     serial.py      # USB-serial (Meshtastic device, pyserial)
     tcp.py         # TCP source (Meshtastic TCPInterface)
     ble.py         # BLE source (bleak + meshtastic BLEInterface)
     lora.py        # LoRa-gateway via MQTT (paho-mqtt)
-    aprsd_api.py   # outbound messaging adapter for the standalone APRSd HTTP API (bridge sender)
+    aprsd_api.py   # standalone APRSd HTTP API: outbound bridge sender + read-only inbound follower (messages, ACKs, route state)
+    _sse.py        # small stdlib text/event-stream client (stop flag, bounded framing) used by the inbound follower
   sinks/
     __init__.py
     nmea_server.py # TCP NMEA server for pi-star (default port 10110)

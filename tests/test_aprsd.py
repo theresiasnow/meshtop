@@ -18,7 +18,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import pytest
 from pydantic import ValidationError
 
-from meshtop.bridge import MessageBridge, Origin
+from meshtop.bridge import DeliveryState, MessageBridge, Origin
 from meshtop.config import AprsdConfig, BridgeConfig, Config, is_loopback_http_url
 from meshtop.runtime import Runtime
 from meshtop.sources.aprsd_api import AprsdError, AprsdSender, client_ref
@@ -180,6 +180,7 @@ def test_client_ref_is_stable_across_retries_and_distinct_otherwise():
     assert a == client_ref("SM0ABC", "t", ORIGIN)  # a retry reuses it: idempotent
     assert a != client_ref("SM0XYZ", "t", ORIGIN)  # another destination
     assert a != client_ref("SM0ABC", "t", Origin("mesh", "!a1b2c3d4", "9982", 1))
+    assert a != client_ref("SM0ABC", "t2", ORIGIN)  # the same id with other text: another message
     assert REF_RE.match(a)
 
 
@@ -196,7 +197,7 @@ def test_a_source_without_a_message_id_never_shares_a_key_between_messages():
 # ── truthful outcomes ────────────────────────────────────────────────────────
 
 
-@pytest.mark.parametrize("state", ["sent", "acked"])
+@pytest.mark.parametrize("state", ["sent", "acked", "queued_to_tnc"])
 def test_201_with_a_sent_or_acked_message_is_success(aprsd, tmp_path, state):
     aprsd.state = state
     remote_id = _sender(aprsd, tmp_path).send_forwarded("SM0ABC", "x", ORIGIN)
@@ -258,10 +259,33 @@ def test_aprsd_supplied_text_cannot_forge_log_lines(aprsd, tmp_path):
     assert len(text) < 320 and ei.value.code == ""  # a malformed code is dropped, not echoed
 
 
-@pytest.mark.parametrize("state", ["failed", "", None, "weird"])
-def test_a_2xx_whose_message_is_not_sent_is_not_success(aprsd, tmp_path, state):
+@pytest.mark.parametrize("state", ["failed", "rejected", "expired"])
+def test_a_2xx_whose_message_is_finally_failed_is_not_success(aprsd, tmp_path, state):
     aprsd.body = {"id": "01X", "state": state}
     with pytest.raises(AprsdError, match="state"):
+        _sender(aprsd, tmp_path).send_forwarded("SM0ABC", "x", ORIGIN)
+
+
+@pytest.mark.parametrize("state", ["weird", "", None, ["x"]])
+def test_a_2xx_with_a_state_this_client_does_not_know_is_accepted_not_failed(
+    aprsd, tmp_path, state
+):
+    aprsd.body = {"id": "01X", "state": state}
+    ref = _sender(aprsd, tmp_path).send_forwarded("SM0ABC", "x", ORIGIN)
+    assert ref == "01X" and ref.state in ("weird", "unknown")  # never promoted to sent or acked
+
+
+@pytest.mark.parametrize("state", ["sent", "acked", "queued_to_tnc"])
+def test_the_sender_reports_the_state_aprsd_gave_with_the_id(aprsd, tmp_path, state):
+    aprsd.state = state
+    ref = _sender(aprsd, tmp_path).send_forwarded("SM0ABC", "x", ORIGIN)
+    assert ref.state == state
+
+
+@pytest.mark.parametrize("body", [{"state": "sent"}, {"id": "bad id!", "state": "sent"}])
+def test_a_2xx_without_a_usable_message_id_is_not_success(aprsd, tmp_path, body):
+    aprsd.body = body
+    with pytest.raises(AprsdError):
         _sender(aprsd, tmp_path).send_forwarded("SM0ABC", "x", ORIGIN)
 
 
@@ -627,3 +651,63 @@ def test_runtime_with_aprsd_sends_nothing_at_construction_or_start(aprsd, tmp_pa
 
 def test_runtime_without_aprsd_has_no_sender():
     assert Runtime(Config()).aprsd_sender is None
+
+
+def test_a_queued_to_tnc_message_is_accepted_but_only_sent_never_acked(aprsd, tmp_path):
+    """An RF send APRSd wrote to the KISS TNC is accepted-pending: not failed, not retried, and
+    not reported delivered. Only APRSd's later ``acked`` makes the delivery ACKED."""
+    aprsd.state = "queued_to_tnc"
+    bridge = _bridge(aprsd, tmp_path)
+    (d,) = bridge.route(_mesh_msg("hello"))
+    assert d.state.value == "accepted" and d.remote_state == "queued_to_tnc"
+    assert d.attempts == 1 and d.remote_id.startswith("01X")
+    assert d.label == "accepted (queued_to_tnc)"  # never "sent", never "acked"
+    assert bridge.retry_failed() == [] and len(aprsd.requests) == 1  # nothing is sent twice
+    for not_final in (DeliveryState.QUEUED, DeliveryState.SENT, DeliveryState.ACCEPTED):
+        assert bridge.settle_remote("aprs", d.remote_id, not_final) is False
+        assert d.state.value == "accepted"
+    assert bridge.settle_remote("aprs", d.remote_id, DeliveryState.ACKED) is True
+    assert d.state.value == "acked"
+
+
+def test_a_bridge_delivery_whose_record_aprsd_already_acked_is_acked_at_once(aprsd, tmp_path):
+    aprsd.state = "acked"
+    shown: list[str] = []
+    bridge = _bridge(aprsd, tmp_path)
+    bridge._on_delivery = lambda d: shown.append(d.label)
+    (d,) = bridge.route(_mesh_msg("hello"))
+    assert d.state.value == "acked" and shown == ["queued", "acked"]
+
+
+def test_a_timed_out_send_then_an_idempotent_retry_finds_the_acked_record(aprsd, tmp_path):
+    """APRSd stored and ACKed the message but the answer was lost: the retry (same client_ref)
+    gets ``200`` with the stored, already acked record and the delivery ends ACKED."""
+    aprsd.state = "acked"
+    aprsd.delay = 30  # the first handler holds its answer until released
+    bridge = MessageBridge(
+        BridgeConfig(
+            routes=[
+                {"source": "mesh", "target": "aprs", "from_id": "!a1b2c3d4", "to_id": "SM0ABC-7"}
+            ]
+        ),
+        {"aprs": _sender(aprsd, tmp_path, timeout=0.3)},
+        local_ids=lambda: {"mesh": {"!00000001"}},
+    )
+    (d,) = bridge.route(_mesh_msg("hello"))
+    assert d.state.value == "failed" and "did not answer" in d.error
+    aprsd.delay = 0
+    aprsd.release.set()  # the first request now completes server-side: the message is stored
+    deadline = time.monotonic() + 5
+    while not aprsd._stored and time.monotonic() < deadline:
+        time.sleep(0.01)
+    assert bridge.retry_failed() == [d]
+    assert d.state.value == "acked" and d.attempts == 2
+    first, second = aprsd.requests
+    assert first["json"]["client_ref"] == second["json"]["client_ref"]
+
+
+def test_a_repeat_of_a_queued_to_tnc_message_is_accepted_as_200(aprsd, tmp_path):
+    aprsd.state = "queued_to_tnc"
+    s = _sender(aprsd, tmp_path)
+    first = s.send_forwarded("SM0ABC", "x", ORIGIN)
+    assert s.send_forwarded("SM0ABC", "x", ORIGIN) == first

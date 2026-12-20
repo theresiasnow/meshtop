@@ -90,11 +90,54 @@ beaconing from APRSd for new setups.
 > rigtop sink uses its own port (10111), so it does not conflict with a standalone Rigtop that
 > serves NMEA/gpsd on 10110/2947.
 
-### APRSd messaging (optional, outbound)
+### APRSd (optional: read-only inbound and/or outbound)
 
 APRS messaging belongs to the standalone [APRSd](https://github.com/theresiasnow/aprsd) service.
-meshtop can hand it a bridge message instead of using its own TNC. It is off by default and
-needs every one of these, so nothing is ever sent by accident:
+meshtop talks to it over its local HTTP API with two **separate, independent opt-ins**, both off
+by default:
+
+- `inbound = true` — **read-only**. Shows APRSd's inbound messages, settles bridge deliveries
+  from its ACKs and shows route state. It only issues `GET` requests, so it cannot transmit.
+  It needs just `url` and `token_file`. If APRSd is down the mesh side is unaffected.
+- `enabled = true` — **outbound**. Lets a `[[bridge.routes]]` entry targeting `aprs` hand
+  messages to APRSd instead of meshtop's own TNC (needs `route` and `acknowledge_public` too).
+
+#### Inbound (read-only)
+
+```toml
+[aprsd]
+inbound       = true
+token_file    = "/path/to/aprsd/token"   # the token file APRSd wrote; the URL rules below apply
+poll_interval = 5.0                      # seconds between lists while the event stream is down
+```
+
+meshtop lists APRSd's messages once, then follows its event stream and resumes from the last
+event it saw. Inbound messages are **shown only**: nothing is forwarded from them (forwarding is
+a separate opt-in). The status line in the sinks panel says what the data is:
+
+| Status | Meaning |
+|---|---|
+| `connecting` | nothing heard from APRSd yet |
+| `live` | following the event stream |
+| `polling` | the stream is unavailable (or not offered); the list is re-read every `poll_interval` |
+| `down` | APRSd or the network failed; what is shown is stale, retries back off to a minute |
+| `unauthorized` | APRSd rejected the token (check `token_file`) |
+| `incompatible` | APRSd answers, but not with API v1 and the `messages` capability |
+
+Delivery state of what the bridge hands to APRSd is kept per forward:
+
+| State | Meaning |
+|---|---|
+| `queued` | not yet handed over |
+| `sent` | APRSd reports it was written to the route |
+| `accepted (queued_to_tnc)` | APRSd took it (written to the KISS TNC) but it is **not** known to be on the air or delivered; an unknown state APRSd reports is shown the same way |
+| `acked` | APRSd's own `acked` event (or its stored record) says the message was acknowledged. It never comes from anything meshtop assumes |
+| `failed` | refused, unreachable, or APRSd reports it `rejected` / `expired` / `failed`; a message that already left is never re-sent |
+
+#### Outbound
+
+An outbound message is only handed to APRSd when every one of these is set, so nothing is ever
+sent by accident:
 
 ```toml
 [aprsd]
@@ -124,8 +167,9 @@ to_id = "SM0ABC-7"
   is rejected otherwise, and `[tnc]` is then not available as an APRS position or message source.
 - A message counts as `sent` only when APRSd confirms it wrote it to the route; a refusal (route
   disabled, rate limit, transmit failure, loop, invalid text) is recorded as `failed` with
-  APRSd's code. Invalid text and loops are not retried. There is no `acked` yet: this slice sends
-  only, and inbound messages and ACKs are not read.
+  APRSd's code. Invalid text and loops are not retried. `acked` comes only from APRSd's events
+  or its stored record when `inbound = true` (see the state table above); without it a delivery
+  stays `sent` or `accepted`.
 - Every send carries an idempotency key, so a repeat of the same forward cannot send twice. The
   bridge does not yet retry failed forwards on its own.
 - APRSd accepts ASCII text only (up to 67 characters, none of `{ | ~`); anything else fails
