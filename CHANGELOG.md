@@ -1,3 +1,9 @@
+## v0.12.0 (2026-12-20)
+
+### Feat
+
+- **bridge**: opt-in APRS <-> Meshtastic gateway through APRSd (#57)
+
 ## v0.11.0 (2026-12-20)
 
 ### Feat
