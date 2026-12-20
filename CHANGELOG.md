@@ -1,3 +1,9 @@
+## v0.15.0 (2026-12-20)
+
+### Feat
+
+- **api**: SSE event stream with replay and resync (#70)
+
 ## v0.14.0 (2026-12-20)
 
 ### Feat
