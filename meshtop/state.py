@@ -52,7 +52,7 @@ class EventLog:
 
     def __init__(self, size: int = DEFAULT_MAX_EVENTS) -> None:
         self.instance_id = uuid.uuid4().hex
-        self._lock = threading.Lock()
+        self._lock = threading.Condition()
         self._ring: deque[Event] = deque(maxlen=size)
         self._latest = time.time_ns() // 1000 - 1  # the id before the first event
         self._first = self._latest + 1
@@ -67,6 +67,7 @@ class EventLog:
             self._latest += 1
             ev = Event(self._latest, type_, data)
             self._ring.append(ev)
+            self._lock.notify_all()
             return ev
 
     def replay(self, last_id: int) -> list[Event] | None:
@@ -76,13 +77,26 @@ class EventLog:
         (a previous boot), or the ring no longer holds the event right after it.
         """
         with self._lock:
-            if last_id > self._latest or last_id < self._first - 1:
-                return None
+            return self._replay(last_id)
+
+    def _replay(self, last_id: int) -> list[Event] | None:
+        if last_id > self._latest or last_id < self._first - 1:
+            return None
+        if last_id == self._latest:
+            return []
+        if self._ring[0].id > last_id + 1:
+            return None
+        return [e for e in self._ring if e.id > last_id]
+
+    def wait(self, last_id: int, timeout: float) -> tuple[list[Event], bool]:
+        """Block up to ``timeout`` s for events after ``last_id``: (events, resync_needed).
+
+        An empty list with no resync means the wait timed out."""
+        with self._lock:
             if last_id == self._latest:
-                return []
-            if self._ring[0].id > last_id + 1:
-                return None
-            return [e for e in self._ring if e.id > last_id]
+                self._lock.wait(timeout)
+            events = self._replay(last_id)
+            return ([], True) if events is None else (events, False)
 
 
 @dataclass

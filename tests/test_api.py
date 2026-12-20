@@ -181,7 +181,7 @@ def test_unknown_paths_404_and_writes_405(rt):
     assert status == 405 and headers["Allow"] == "GET"
     assert call(rt, "PUT", "/v1/nodes")[0] == 405
     assert call(rt, "DELETE", "/v1")[0] == 405
-    assert call(rt, path="/v1/events")[0] == 404  # SSE is a later slice
+    assert call(rt, "POST", "/v1/events", body=b"{}")[0] == 405
 
 
 # ── snapshots ────────────────────────────────────────────────────────────────

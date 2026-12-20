@@ -10,9 +10,11 @@ from __future__ import annotations
 import hmac
 import json
 import os
+import select
 import socket
 import socketserver
 import threading
+import time
 from collections.abc import Callable
 from datetime import UTC, datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -26,11 +28,14 @@ from meshtop.api import schema
 from meshtop.api.token import default_token_path, load_or_create_token
 from meshtop.config import ApiConfig
 from meshtop.netutil import is_loopback
-from meshtop.state import MeshState
+from meshtop.state import Event, MeshState
 
 MAX_DRAIN = 4096  # no endpoint takes a body: drain a little so a reply is not a reset, no more
 MAX_CONNECTIONS = 32
 REQUEST_TIMEOUT = 10.0  # seconds per socket read: a stalled client cannot hold a thread
+STREAM_KEEPALIVE = 15.0  # seconds of silence before an SSE comment line
+STREAM_POLL = 1.0  # how often an idle stream checks that the server is still running
+MAX_STREAMS = 8
 MAX_LIMIT = 1000
 DEFAULT_LIMIT = 100
 _LOCAL_NAMES = {"localhost", "127.0.0.1", "::1"}
@@ -59,6 +64,16 @@ def _uint(raw: str) -> int | None:
     if raw.isascii() and raw.isdigit() and len(raw) <= 18:
         return int(raw)
     return None
+
+
+def _peer_closed(sock: socket.socket) -> bool:
+    """True when the client has closed or reset the connection (an event stream sends nothing)."""
+    try:
+        if not select.select([sock], [], [], 0)[0]:
+            return False
+        return sock.recv(1, socket.MSG_PEEK) == b""
+    except OSError:
+        return True
 
 
 def _digits(raw: str, what: str) -> int:
@@ -183,12 +198,77 @@ class _Handler(BaseHTTPRequestHandler):
             parts = urlsplit(self.path)
             path = parts.path.rstrip("/") or "/"
             query = parse_qs(parts.query, keep_blank_values=True)
+            if path == "/v1/events":
+                if method != "GET":
+                    raise ApiError(
+                        405, "method_not_allowed", f"{method} not allowed", headers={"Allow": "GET"}
+                    )
+                self._stream(query)
+                return
             self._reply(200, self._route(method, path, query))
         except ApiError as err:
             self._error(err)
         except Exception:
             logger.exception(f"api: unhandled error in {method} {self.path}")
             self._error(ApiError(500, "internal_error", "internal error"))
+
+    def _stream(self, query: dict[str, list[str]]) -> None:
+        """Server-Sent Events: replay from ``Last-Event-ID`` (or ``?since=``), then live events.
+
+        With neither, only events from now on. An id the log cannot replay (a gap, the future,
+        a previous boot) gets one ``resync`` event: re-read the snapshots, then carry on."""
+        api = self.api
+        raw = self.headers.get("Last-Event-ID") or (query.get("since") or [None])[0]
+        given = None
+        if raw is not None:
+            given = _uint(raw)
+            if given is None:
+                raise ApiError(422, "invalid_request", "Last-Event-ID / since must be an event id")
+        if not api.acquire_stream():
+            raise ApiError(503, "too_many_streams", f"at most {MAX_STREAMS} event streams")
+        log = api.state.events
+        stop = api.stop_event  # this start's event: a later restart cannot revive this stream
+        try:
+            self.connection.setsockopt(socket.SOL_SOCKET, socket.SO_KEEPALIVE, 1)
+            after = log.latest_id if given is None else given
+            self.send_response(200)
+            self.send_header("Content-Type", "text/event-stream")
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("Connection", "close")
+            self.end_headers()
+            self.wfile.write(b"retry: 3000\n: connected\n\n")
+            self.wfile.flush()
+            last_write = time.monotonic()
+            while not stop.is_set():
+                events, resync = log.wait(after, STREAM_POLL)
+                if _peer_closed(self.connection):
+                    return  # free the slot now, not at the next failed keepalive write
+                frames: list[str] = []
+                if resync:
+                    after = log.latest_id
+                    frames.append(
+                        _frame(after, "resync", {"instance_id": log.instance_id, "reason": "gap"})
+                    )
+                for ev in events:
+                    after = ev.id
+                    if (payload := api.event_payload(ev)) is not None:
+                        frames.append(_frame(ev.id, ev.type, payload))
+                if frames:
+                    self.wfile.write("".join(frames).encode("utf-8"))
+                    self.wfile.flush()
+                    last_write = time.monotonic()
+                elif time.monotonic() - last_write >= STREAM_KEEPALIVE:
+                    self.wfile.write(b": keepalive\n\n")
+                    self.wfile.flush()
+                    last_write = time.monotonic()
+        except OSError:  # the client went away
+            return
+        except Exception:
+            # Headers are already sent: a second HTTP response would corrupt the stream. End it.
+            logger.exception("api: event stream failed")
+            return
+        finally:
+            api.release_stream()
 
     def _route(self, method: str, path: str, query: dict[str, list[str]]) -> Any:
         api = self.api
@@ -222,6 +302,10 @@ class _Handler(BaseHTTPRequestHandler):
         return api.messages(query)
 
 
+def _frame(event_id: int, kind: str, data: dict[str, Any]) -> str:
+    return f"id: {event_id}\nevent: {kind}\ndata: {json.dumps(data, allow_nan=False)}\n\n"
+
+
 class ApiServer:
     """Construction opens nothing; :meth:`start` reads the token and binds, :meth:`stop` closes."""
 
@@ -245,6 +329,25 @@ class ApiServer:
         self._httpd: _Server | None = None
         self._thread: threading.Thread | None = None
         self._lock = threading.Lock()
+        self._streams = 0
+        self._streams_lock = threading.Lock()
+        self._stopping = threading.Event()
+
+    @property
+    def stop_event(self) -> threading.Event:
+        """Set when this start of the server is stopped; every start gets a fresh one."""
+        return self._stopping
+
+    def acquire_stream(self) -> bool:
+        with self._streams_lock:
+            if self._streams >= MAX_STREAMS:
+                return False
+            self._streams += 1
+            return True
+
+    def release_stream(self) -> None:
+        with self._streams_lock:
+            self._streams -= 1
 
     @property
     def port(self) -> int:
@@ -256,6 +359,7 @@ class ApiServer:
         with self._lock:
             if self._httpd is not None:
                 return
+            self._stopping = threading.Event()
             path = Path(self.cfg.token_file) if self.cfg.token_file else default_token_path()
             self.token = load_or_create_token(path)  # raises ApiTokenError; never logged
             cls = type(
@@ -275,6 +379,7 @@ class ApiServer:
         logger.info(f"local API listening on {shown}:{self.port} ({scope}); token in {path}")
 
     def stop(self) -> None:
+        self._stopping.set()  # open event streams notice within STREAM_POLL and end
         with self._lock:
             httpd, thread = self._httpd, self._thread
             self._httpd = self._thread = None
@@ -289,7 +394,7 @@ class ApiServer:
 
     def info(self) -> dict[str, Any]:
         local = self.state.local_node_id
-        caps = ["nodes", "messages", "telemetry", "position"]
+        caps = ["nodes", "messages", "telemetry", "position", "events"]
         if self._observer:
             caps.append("mqtt_observer")
         return {
@@ -299,6 +404,25 @@ class ApiServer:
             "local_node": schema.api_id(local) if local else None,
             "capabilities": caps,
         }
+
+    def event_payload(self, ev: Event) -> dict[str, Any] | None:
+        """The JSON for an event, resolved against the current state (None: nothing to send)."""
+        if ev.type in ("node.updated", "telemetry.updated", "position.updated"):
+            native = ev.data["node_id"]
+            node = self.node(native)
+            if node is None:  # evicted since
+                return {"node_id": schema.api_id(native), "removed": True}
+            if ev.type == "node.updated":
+                return {"node": node}
+            key = "telemetry" if ev.type == "telemetry.updated" else "position"
+            return {"node_id": node["id"], key: node[key]}
+        if ev.type == "message.created":
+            rec = self.state.message(ev.data["message_id"])
+            return None if rec is None else {"message": schema.message_json(rec)}
+        if ev.type == "transport.changed":
+            connected = ev.data["state"] == "connected"
+            return {**ev.data, "connected": connected}
+        return dict(ev.data)
 
     def transports(self) -> list[dict[str, Any]]:
         return schema.transports_json(
