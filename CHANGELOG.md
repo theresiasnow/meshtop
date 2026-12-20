@@ -1,3 +1,9 @@
+## v0.12.6 (2026-12-20)
+
+### Fix
+
+- **telemetry**: attribute device metrics to the node that sent them (#67)
+
 ## v0.12.5 (2026-12-20)
 
 ### Fix
