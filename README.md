@@ -79,7 +79,10 @@ meshtop reads `meshtop.toml` from the current directory (or pass `--config <path
 **Nothing listens or transmits unless you turn it on.** With no config file, meshtop opens no
 NMEA, gpsd or rigtop port, uploads nothing to APRS-IS and does not beacon on RF. Enable each output
 explicitly: `[nmea_server]`, `[gpsd]`, `[rigtop]`, `[aprs]`, and a Direwolf `[tnc]` with
-`beacon_interval > 0`.
+`beacon_interval > 0`. `beacon_interval` is `0` (off) or at least 60 seconds.
+
+`[aprs]` and `[tnc]` beaconing are legacy: APRS is moving to APRSd (see issue #22), so prefer
+beaconing from APRSd for new setups.
 
 > **Upgrading:** `[nmea_server]` and `[gpsd]` used to default to enabled, and `[tnc]` to a 600 s
 > beacon. If you relied on that, add `enabled = true` to `[nmea_server]` / `[gpsd]` and

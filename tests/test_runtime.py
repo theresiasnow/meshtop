@@ -1012,9 +1012,13 @@ def test_default_runtime_binds_no_socket_and_starts_no_sink(monkeypatch):
     monkeypatch.setattr(socket.socket, "bind", no_bind)
     rt = Runtime(Config())
     assert rt.sinks == []
+    assert rt.radio_sources == []
     assert rt.active_summary() == []
     rt.start()
-    rt.stop()
+    try:
+        assert rt._threads == []  # no worker, sink or beacon thread was started
+    finally:
+        rt.stop()
 
 
 def test_connection_target_covers_every_field_the_runtime_or_tui_assigns():

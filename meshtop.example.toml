@@ -59,7 +59,7 @@ host             = "localhost"
 port             = 8001             # Direwolf KISSPORT (kissport 8001 in Direwolf.conf)
 callsign         = "N0CALL"
 ssid             = 9
-beacon_interval  = 0                # 0 = no beacon (default). N > 0 transmits your position on RF every N seconds
+beacon_interval  = 0                # 0 = no beacon (default). N >= 60 transmits your position on RF every N seconds
 
 # ── JS8Call two-way messaging ─────────────────────────────────────────────────
 [js8call]

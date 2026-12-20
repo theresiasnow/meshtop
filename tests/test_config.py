@@ -38,9 +38,11 @@ def test_example_config_is_safe_to_copy():
 
     path = Path(__file__).resolve().parent.parent / "meshtop.example.toml"
     data = tomllib.loads(path.read_text(encoding="utf-8"))
-    for section in ("nmea_server", "gpsd", "aprs", "rigtop", "tnc", "js8call"):
+    for section in ("nmea_server", "gpsd", "aprs", "rigtop", "tnc", "js8call", "radio"):
         assert data[section]["enabled"] is False, section
     assert data["tnc"]["beacon_interval"] == 0
+    assert data["source"]["lora"]["observe"] is False  # no broker connection
+    assert data.get("bridge", {}).get("routes", []) == []  # no relay onto a transmitter
 
 
 def test_expand_psk_default():
@@ -50,6 +52,7 @@ def test_expand_psk_default():
 
 def test_expand_psk_aes128():
     import base64
+
     raw = bytes(range(16))
     key = expand_psk(base64.b64encode(raw).decode())
     assert key == raw
@@ -57,6 +60,7 @@ def test_expand_psk_aes128():
 
 def test_expand_psk_aes256():
     import base64
+
     raw = bytes(range(32))
     key = expand_psk(base64.b64encode(raw).decode())
     assert key == raw
@@ -68,6 +72,7 @@ def test_expand_psk_empty():
 
 def test_expand_psk_invalid_length():
     import base64
+
     with pytest.raises(ValueError):
         expand_psk(base64.b64encode(bytes(5)).decode())
 
@@ -88,3 +93,87 @@ def test_load_config_from_toml(tmp_path):
     cfg = load_config(toml)
     assert cfg.source.type == "tcp"
     assert cfg.source.tcp.host == "10.0.0.1"
+
+
+def test_tnc_default_starts_no_beacon_thread(monkeypatch):
+    """Enabling the TNC to receive must not key the radio: no beacon loop at the default."""
+    from meshtop.config import TncSourceConfig
+    from meshtop.sources.aprs_tnc import AprsTncSource
+
+    monkeypatch.setattr(AprsTncSource, "_loop", lambda self: None)  # no KISS connection
+    monkeypatch.setattr(AprsTncSource, "_beacon_loop", lambda self: None)
+    src = AprsTncSource(TncSourceConfig(enabled=True))
+    src.start()
+    try:
+        assert src._beacon_thread is None
+    finally:
+        src.stop()
+
+
+def test_tnc_beacon_thread_starts_only_when_interval_is_set(monkeypatch):
+    """Positive control for the test above: the beacon thread does start when asked for."""
+    from meshtop.config import TncSourceConfig
+    from meshtop.sources.aprs_tnc import AprsTncSource
+
+    monkeypatch.setattr(AprsTncSource, "_loop", lambda self: None)
+    monkeypatch.setattr(AprsTncSource, "_beacon_loop", lambda self: None)
+    src = AprsTncSource(TncSourceConfig(enabled=True, beacon_interval=600))
+    src.start()
+    try:
+        assert src._beacon_thread is not None
+    finally:
+        src.stop()
+
+
+@pytest.mark.parametrize("interval", [1, 6, 59, -1, -600])
+def test_beacon_interval_rejects_values_that_would_flood_rf(interval):
+    from pydantic import ValidationError
+
+    from meshtop.config import TncSourceConfig
+
+    with pytest.raises(ValidationError, match="beacon_interval"):
+        TncSourceConfig(beacon_interval=interval)
+
+
+@pytest.mark.parametrize("interval", [0, 60, 600])
+def test_beacon_interval_accepts_off_and_sane_periods(interval):
+    from meshtop.config import TncSourceConfig
+
+    assert TncSourceConfig(beacon_interval=interval).beacon_interval == interval
+
+
+def _logged(tmp_path, toml: str) -> str:
+    from loguru import logger
+
+    path = tmp_path / "meshtop.toml"
+    path.write_text(toml, encoding="utf-8")
+    messages: list[str] = []
+    sink = logger.add(lambda m: messages.append(str(m)), level="WARNING")
+    try:
+        load_config(path)
+    finally:
+        logger.remove(sink)
+    return "\n".join(messages)
+
+
+def test_load_warns_when_a_table_relied_on_a_changed_default(tmp_path):
+    out = _logged(
+        tmp_path,
+        "[nmea_server]\nport = 10110\n[gpsd]\nport = 2947\n[tnc]\nenabled = true\n",
+    )
+    assert "[nmea_server] has no 'enabled' key" in out
+    assert "[gpsd] has no 'enabled' key" in out
+    assert "[tnc] has no 'beacon_interval'" in out
+
+
+def test_load_is_quiet_when_the_file_is_explicit(tmp_path):
+    out = _logged(
+        tmp_path,
+        "[nmea_server]\nenabled = true\n[gpsd]\nenabled = false\n"
+        "[tnc]\nenabled = true\nbeacon_interval = 0\n",
+    )
+    assert "no 'enabled' key" not in out and "no 'beacon_interval'" not in out
+
+
+def test_load_does_not_warn_about_a_disabled_tnc_without_interval(tmp_path):
+    assert "beacon_interval" not in _logged(tmp_path, "[tnc]\nenabled = false\n")
