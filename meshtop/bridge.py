@@ -7,6 +7,15 @@ Forwarding is opt-in and fail-closed:
   group traffic and mail overheard for other stations are never forwarded;
 * the destination is the route's fixed, validated ``to_id`` (never the sender);
 * every forward is tracked as a ``Delivery`` (queued / sent / accepted / failed / acked).
+
+Gateway forwards (the opt-in APRS <-> mesh gateway, see ``GatewayConfig``) add:
+
+* mesh -> APRS only carries broadcasts on an allowlisted channel from a mapped node, never a
+  direct message; APRS -> mesh only carries what the caller marks as a gateway message;
+* each forward is one leg with its own state: ``SENT`` means the *target* network accepted it,
+  nothing is inferred about the other network, and only the target's own ACK makes it ``ACKED``;
+* the forwarded text starts with ``GW_MARK`` and anything that starts with it is never forwarded
+  again, so two gateways (or an echo) cannot ping-pong a message.
 """
 
 from __future__ import annotations
@@ -31,6 +40,7 @@ _ECHO_WINDOW_S = 600.0  # how long our own outbound text is remembered for loop 
 _MAX_TRACKED = 2000
 _MAX_BODY = {"aprs": 67, "mesh": 200}  # APRS message text / Meshtastic payload bytes
 _MAX_EARLY = 200  # remote final states that arrived before the delivery knew its remote id
+GW_MARK = "[gw] "  # loop marker: a message that starts with it was already forwarded by a gateway
 
 
 class Sender(Protocol):
@@ -116,6 +126,13 @@ class Delivery:
             return f"{self.state} ({self.remote_state})"
         return str(self.state)
 
+    gateway: bool = False  # forwarded by the opt-in gateway (marked, loop-protected)
+
+    @property
+    def leg(self) -> str:
+        """The leg this delivery tracks: the network that must accept it, never the source's."""
+        return self.route.target
+
 
 def _digest(text: str) -> str:
     return hashlib.sha256(text.encode("utf-8", errors="replace")).hexdigest()
@@ -148,17 +165,31 @@ class MessageBridge:
 
     # ------------------------------------------------------------------ public
 
-    def route(self, msg: TextMessage) -> list[Delivery]:
-        """Called for every incoming message. Returns the deliveries it created."""
+    def route(self, msg: TextMessage, *, gateway: bool = False) -> list[Delivery]:
+        """Called for every incoming message. Returns the deliveries it created.
+
+        ``gateway`` says the caller already checked the gateway's own gates (direction enabled,
+        message live and fresh) for a message from APRSd.
+        """
         routes = self._matching_routes(msg)
         if not routes:
             return []
-        if not self._addressed_to_us(msg):
+        if self._addressed_to_us(msg):
+            use = [r for r in routes if not r.channel]  # a direct message: never a channel route
+        elif self._public_channel_post(msg):
+            use = [r for r in routes if r.channel == msg.channel]
+            gateway = True
+        else:
             logger.debug(f"Bridge: {msg.source_type} message from {msg.from_id} not direct")
+            return []
+        if not use:
+            return []
+        if gateway and msg.text.startswith(GW_MARK):
+            logger.debug(f"Bridge: not forwarding a gateway message from {msg.from_id} again")
             return []
         if self._is_echo(msg) or not self._first_seen(msg):
             return []
-        return [self._forward(msg, r) for r in routes]
+        return [self._forward(msg, r, gateway) for r in use]
 
     def retry_failed(self) -> list[Delivery]:
         """Re-attempt failed deliveries that have attempts left (e.g. once reconnected)."""
@@ -220,6 +251,17 @@ class MessageBridge:
             return []
         return [r for r in self._cfg.routes if r.source == msg.source_type and r.from_id == sender]
 
+    def _public_channel_post(self, msg: TextMessage) -> bool:
+        """A broadcast on a channel the operator allowlisted for APRS, with the direction on."""
+        gw = self._cfg.gateway
+        return (
+            gw.mesh_to_aprs
+            and msg.source_type == "mesh"
+            and msg.to_id == "broadcast"  # a direct message (any other id) is never one
+            and bool(msg.channel)
+            and msg.channel in gw.allowed_channels
+        )
+
     def _addressed_to_us(self, msg: TextMessage) -> bool:
         mine = self._local_ids().get(msg.source_type, set())
         try:
@@ -272,14 +314,15 @@ class MessageBridge:
                 break
             table.popitem(last=False)
 
-    def _forward(self, msg: TextMessage, route: BridgeRoute) -> Delivery:
-        body = f"{msg.from_id}: {msg.text}"
+    def _forward(self, msg: TextMessage, route: BridgeRoute, gateway: bool = False) -> Delivery:
+        body = f"{GW_MARK if gateway else ''}{msg.from_id}: {msg.text}"
         d = Delivery(
             id=next(self._counter),
             route=route,
             origin_id=msg.from_id,
             msg_id=msg.msg_id,
             body=body,
+            gateway=gateway,
         )
         with self._lock:
             self.deliveries.append(d)

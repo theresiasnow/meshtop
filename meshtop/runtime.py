@@ -11,9 +11,11 @@ sources / the opted-in observer, and the primary source connects only on ``conne
 
 from __future__ import annotations
 
+import queue
 import threading
 import time
 from collections.abc import Callable
+from datetime import UTC, datetime
 from enum import StrEnum
 from typing import Any
 
@@ -32,6 +34,8 @@ from meshtop.sources.meshtastic import MeshtasticSource
 _MAX_RECONNECT_CYCLES = 10  # consecutive auto-reconnect cycles before giving up
 _RECONNECT_BACKOFF_CAP = 300.0  # seconds; ceiling for the pre-cycle backoff delay
 _STABLE_LINK_SECS = 60.0  # a link up this long resets the reconnect-cycle counter
+_BRIDGE_QUEUE = 200  # messages waiting for the bridge worker; beyond this they are dropped
+_FUTURE_SKEW_S = 60.0  # an inbound APRS timestamp further ahead than this is not trusted
 
 
 def friendly_error(exc: Exception) -> str:
@@ -192,6 +196,8 @@ class Runtime:
         self._stopped = False
         self._started = False
         self._threads: list[threading.Thread] = []
+        self._bridge_q: queue.Queue = queue.Queue(maxsize=_BRIDGE_QUEUE)
+        self.bridge_dropped = 0  # messages the full bridge queue refused
         self.fix_gate = LocalFixGate()
 
         # Sinks (constructed here, opened in start())
@@ -267,7 +273,9 @@ class Runtime:
             senders["js8call"] = self.js8call_src
         self._local_ids: dict[str, set[str]] = {
             "mesh": set(),
-            "aprs": {self._call(cfg.tnc.callsign, cfg.tnc.ssid)},
+            # With APRSd inbound the station callsign is APRSd's, learned from GET /v1; until
+            # then nothing is "addressed to us" (fail closed).
+            "aprs": set() if cfg.aprsd.inbound else {self._call(cfg.tnc.callsign, cfg.tnc.ssid)},
             "js8call": {self._call(cfg.js8call.callsign)},
         }
         self.bridge = MessageBridge(
@@ -334,6 +342,12 @@ class Runtime:
             lines.append(f"rigtop server {cfg.rigtop.host}:{cfg.rigtop.port}")
         if cfg.bridge.routes:
             lines.append(f"bridge routes: {len(cfg.bridge.routes)}")
+        gw = cfg.bridge.gateway
+        if gw.aprs_to_mesh:
+            lines.append(f"gateway APRS -> mesh ON (messages up to {gw.max_age_s}s old)")
+        if gw.mesh_to_aprs:
+            ch = ", ".join(gw.allowed_channels)
+            lines.append(f"gateway mesh -> APRS ON for broadcasts on channel(s): {ch}")
         lora = cfg.source.lora
         if lora.observe:
             lines.append(f"MQTT observer: {lora.broker}:{lora.port}")
@@ -381,6 +395,8 @@ class Runtime:
                 radio.start()
             except Exception as exc:
                 logger.warning(f"{type(radio).__name__} failed to start: {exc}")
+        if self.cfg.bridge.routes:
+            self._spawn("bridge", self._bridge_worker)
         if self.cfg.source.lora.observe:
             self._spawn("mqtt-obs", self._run_observer)
 
@@ -635,13 +651,49 @@ class Runtime:
 
     def _on_text(self, m) -> None:
         self._emit("on_text", m)
-        self.bridge.route(m)
+        self._enqueue(m)
+
+    def _enqueue(self, m, gateway: bool = False) -> None:
+        """Hand a message to the bridge worker. Never blocks: a source's receive callback must
+        not wait for a slow sender (APRSd down, a stalled mesh link)."""
+        if not self.cfg.bridge.routes:
+            return
+        try:
+            self._bridge_q.put_nowait((m, gateway))
+        except queue.Full:
+            self.bridge_dropped += 1
+            logger.warning(f"bridge queue full: dropped a message from {m.from_id}")
+
+    def _bridge_worker(self) -> None:
+        while not self._stopping.is_set():
+            try:
+                m, gateway = self._bridge_q.get(timeout=0.5)
+            except queue.Empty:
+                continue
+            try:
+                self.bridge.route(m, gateway=gateway)
+            except Exception as exc:  # one bad message must not end forwarding
+                logger.warning(f"bridge failed on a message from {m.from_id}: {exc}")
 
     def _on_aprsd_message(self, m, live: bool) -> None:
-        """An inbound APRS message from APRSd: shown, never forwarded (that is the bridge's job)."""
+        """An inbound APRS message from APRSd: always shown; forwarded to the mesh only through
+        the opt-in gateway, and only if it arrived live, is fresh and names a mapped sender."""
         self._emit("on_text", m)
+        gw = self.cfg.bridge.gateway
+        if not gw.aprs_to_mesh:
+            return
+        if not live:
+            logger.debug(f"gateway: not forwarding {m.msg_id} (found by listing, not live)")
+            return
+        age = (datetime.now(UTC) - m.timestamp).total_seconds()
+        if age > gw.max_age_s or age < -_FUTURE_SKEW_S:
+            logger.info(f"gateway: not forwarding {m.msg_id} (timestamp {age:.0f}s from now)")
+            return
+        self._enqueue(m, gateway=True)
 
     def _on_aprsd_status(self, status) -> None:
+        if status.callsign:
+            self._local_ids["aprs"] = {status.callsign}
         self._emit("on_aprsd_status", status)
 
     def _on_delivery(self, d) -> None:

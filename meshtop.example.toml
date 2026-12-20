@@ -107,3 +107,31 @@ max_attempts = 3                    # send attempts per forwarded message
 # from_id = "!a1b2c3d4"             # sender on the source transport
 # target  = "aprs"
 # to_id   = "N0CALL-9"              # destination on the target transport
+
+# ── APRS <-> Meshtastic gateway (through APRSd) ───────────────────────────────
+# Opt-in, per direction, both OFF by default. It uses the APRSd API only: no APRS code and no
+# TNC session here. Origin network and id travel with every forward, a forwarded text starts
+# with "[gw] " and is never forwarded again (loop guard), and each forward is one leg whose
+# state is the TARGET network's: "sent" never means the other side received it.
+#   aprs_to_mesh  needs [aprsd] inbound = true. A LIVE (not listed/history), fresh message from
+#                 a mapped callsign (route source = "aprs") becomes a mesh DM to the mapped node.
+#   mesh_to_aprs  needs [aprsd] enabled = true (its route, ack and TX gating apply; there is no
+#                 implicit RF). Only BROADCASTS on a channel in allowed_channels (default: none)
+#                 from a mapped node (a route with channel = ...). Direct messages and other
+#                 channels never go. Listing a channel says it is fit for public APRS.
+[bridge.gateway]
+aprs_to_mesh     = false
+mesh_to_aprs     = false
+allowed_channels = []               # e.g. ["2"]: channel index as the device reports it
+max_age_s        = 600              # an inbound APRS message older than this is not forwarded
+# [[bridge.routes]]                  # mesh -> aprs, a public channel broadcast from one node
+# source  = "mesh"
+# from_id = "!a1b2c3d4"
+# channel = "2"                     # must be in allowed_channels
+# target  = "aprs"
+# to_id   = "SM0ABC-7"
+# [[bridge.routes]]                  # aprs -> mesh: that callsign's messages to this station
+# source  = "aprs"
+# from_id = "SM0ABC-7"
+# target  = "mesh"
+# to_id   = "!a1b2c3d4"
