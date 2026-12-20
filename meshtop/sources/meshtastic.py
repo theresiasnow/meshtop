@@ -20,6 +20,7 @@ from meshtop.position import Position
 
 @dataclass
 class DeviceMetrics:
+    node_id: str = ""  # the node these metrics belong to; "" when the source did not say
     battery_level: int = 0
     voltage: float = 0.0
     uptime_seconds: int = 0
@@ -190,7 +191,7 @@ class MeshtasticSource:
             if pn == portnums_pb2.POSITION_APP:
                 self._handle_position(data.payload, packet)
             elif pn == portnums_pb2.TELEMETRY_APP:
-                self._handle_telemetry(data.payload)
+                self._handle_telemetry(data.payload, packet)
             elif pn == portnums_pb2.NODEINFO_APP:
                 self._handle_nodeinfo(data.payload, packet)
             elif pn == portnums_pb2.TEXT_MESSAGE_APP:
@@ -226,13 +227,14 @@ class MeshtasticSource:
         logger.info(f"Position: lat={pos.lat:.5f} lon={pos.lon:.5f} alt={pos.alt}m sats={pos.sats}")
         self._on_position(pos)
 
-    def _handle_telemetry(self, payload: bytes) -> None:
+    def _handle_telemetry(self, payload: bytes, packet: MeshPacket) -> None:
         if not self._on_telemetry:
             return
         t = Telemetry()
         t.ParseFromString(payload)
         dm = t.device_metrics
         metrics = DeviceMetrics(
+            node_id=f"!{getattr(packet, 'from'):08x}",
             battery_level=dm.battery_level,
             voltage=dm.voltage,
             uptime_seconds=dm.uptime_seconds,

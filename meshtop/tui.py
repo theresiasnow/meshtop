@@ -1109,6 +1109,9 @@ class MeshtopApp(App[None]):
         )
 
     def _handle_telemetry(self, m: DeviceMetrics) -> None:
+        # The panel is this device's own telemetry: a remote node's metrics must not replace it.
+        if not self._local_node_id or m.node_id != self._local_node_id:
+            return
         self.query_one("#tel-panel", TelemetryPanel).render_data(m)
         ts = datetime.now(UTC).strftime("%H:%M:%S")
         self.query_one("#event-log", RichLog).write(

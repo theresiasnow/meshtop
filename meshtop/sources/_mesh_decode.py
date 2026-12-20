@@ -104,6 +104,7 @@ def fire_initial_nodes(
                 dm = node["deviceMetrics"]
                 on_telemetry(
                     DeviceMetrics(
+                        node_id=node.get("user", {}).get("id", node_id),
                         battery_level=dm.get("batteryLevel", 0),
                         voltage=dm.get("voltage", 0.0),
                         uptime_seconds=dm.get("uptimeSeconds", 0),
@@ -167,7 +168,7 @@ def decode_packet(
         if portnum == "POSITION_APP" and on_position:
             _pos(decoded.get("position", {}), packet, from_id, on_position, source_tag)
         elif portnum == "TELEMETRY_APP" and on_telemetry:
-            _tel(decoded.get("telemetry", {}), on_telemetry)
+            _tel(decoded.get("telemetry", {}), from_id, on_telemetry)
         elif portnum == "NODEINFO_APP" and on_nodeinfo:
             _node(decoded.get("user", {}), from_id, packet, on_nodeinfo)
         elif portnum == "TEXT_MESSAGE_APP" and on_text:
@@ -201,12 +202,13 @@ def _pos(p: dict, packet: dict, from_id: str, cb: Callable, tag: str) -> None:
     cb(pos)
 
 
-def _tel(tel: dict, cb: Callable) -> None:
+def _tel(tel: dict, from_id: str, cb: Callable) -> None:
     dm = tel.get("deviceMetrics", {})
     if not dm:
         return
     cb(
         DeviceMetrics(
+            node_id=from_id,
             battery_level=dm.get("batteryLevel", 0),
             voltage=dm.get("voltage", 0.0),
             uptime_seconds=dm.get("uptimeSeconds", 0),
