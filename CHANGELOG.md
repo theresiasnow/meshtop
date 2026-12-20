@@ -1,3 +1,9 @@
+## v0.14.0 (2026-12-20)
+
+### Feat
+
+- **api**: read-only local HTTP/JSON API for runtime state (#69)
+
 ## v0.13.0 (2026-12-20)
 
 ### Feat

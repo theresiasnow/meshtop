@@ -490,7 +490,7 @@ wheels = [
 
 [[package]]
 name = "meshtop"
-version = "0.12.6"
+version = "0.13.0"
 source = { editable = "." }
 dependencies = [
     { name = "aprslib" },
