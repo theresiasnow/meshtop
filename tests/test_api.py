@@ -2,7 +2,9 @@
 
 import http.client
 import json
+import math
 import os
+import socket
 import stat
 from datetime import UTC, datetime
 
@@ -278,3 +280,82 @@ def test_stop_closes_the_port(rt):
     rt.stop()
     with pytest.raises(OSError):
         http.client.HTTPConnection("127.0.0.1", port, timeout=1).request("GET", "/v1")
+
+
+# ── hardening ────────────────────────────────────────────────────────────────
+
+
+def _raw(rt, request: bytes) -> bytes:
+    with socket.create_connection(("127.0.0.1", rt.api_server.port), timeout=5) as sock:
+        sock.sendall(request)
+        chunks = []
+        while chunk := sock.recv(4096):
+            chunks.append(chunk)
+    return b"".join(chunks)
+
+
+def test_a_non_ascii_digit_is_422_not_a_crash(rt):
+    assert call(rt, path="/v1/messages?limit=%C2%B2")[0] == 422
+    assert call(rt, path="/v1/messages?since=%C2%B2")[0] == 422
+
+
+def test_a_junk_content_length_still_gets_a_reply(rt):
+    reply = _raw(
+        rt,
+        f"GET /v1 HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Bearer {TOKEN}\r\n"
+        "Content-Length: \u00b2\r\nConnection: close\r\n\r\n".encode(),
+    )
+    assert reply.startswith(b"HTTP/1.0 200") or reply.startswith(b"HTTP/1.1 200")
+
+
+def test_non_finite_numbers_from_a_node_are_reported_absent(rt):
+    assert rt.connect() is None
+    rt.factory.last.emit_node(NodeInfo(node_id=OTHER, snr=math.nan))
+    rt.factory.last.emit_telemetry(DeviceMetrics(node_id=OTHER, voltage=math.inf))
+    status, body, _ = call(rt, path="/v1/nodes")
+    assert status == 200
+    other = next(n for n in body["nodes"] if n["native_id"] == OTHER)
+    assert other["snr"] is None and other["telemetry"]["voltage"] is None
+
+
+def test_percent_encoded_ids_resolve(rt):
+    assert rt.connect() is None
+    assert call(rt, path=f"/v1/nodes/meshtastic%3A%21{OTHER[1:]}")[0] == 200
+    assert call(rt, path=f"/v1/nodes/%21{OTHER[1:]}")[0] == 200
+
+
+def test_open_connections_are_capped_and_freed(tmp_path, monkeypatch):
+    monkeypatch.setattr("meshtop.api.server.MAX_CONNECTIONS", 2)
+    runtime = Runtime(_cfg(tmp_path), source_factory=Factory())
+    runtime.sinks = []
+    runtime.start()
+    try:
+        port = runtime.api_server.port
+        idle = [socket.create_connection(("127.0.0.1", port), timeout=5) for _ in range(2)]
+        # a third is accepted by the OS but refused by the server: no reply, closed
+        assert _raw(runtime, b"GET /v1 HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n") == b""
+        for s in idle:
+            s.close()
+        for _ in range(50):  # slots free once the idle handlers see EOF
+            status, _, _ = call(runtime)
+            if status == 200:
+                break
+        assert status == 200  # served again once the idle connections are gone
+    finally:
+        runtime.stop()
+
+
+def test_handlers_have_a_read_timeout():
+    from meshtop.api.server import REQUEST_TIMEOUT, _Handler
+
+    assert _Handler.timeout == REQUEST_TIMEOUT and 0 < REQUEST_TIMEOUT <= 30
+
+
+def test_allow_remote_on_a_loopback_bind_still_checks_the_host(tmp_path):
+    runtime = Runtime(_cfg(tmp_path, allow_remote=True), source_factory=Factory())
+    runtime.sinks = []
+    runtime.start()
+    try:
+        assert call(runtime, host="evil.example")[0] == 403
+    finally:
+        runtime.stop()

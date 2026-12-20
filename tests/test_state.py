@@ -290,3 +290,26 @@ def test_dropped_link_is_reported_not_live(monkeypatch):
 def test_importing_state_does_not_pull_in_the_ui():
     code = "import sys, meshtop.state; sys.exit('textual' in sys.modules)"
     assert subprocess.run([sys.executable, "-I", "-c", code], check=False).returncode == 0
+
+
+def test_an_mqtt_position_claiming_the_local_id_is_never_local():
+    st = MeshState()
+    st.on_local_node_id(LOCAL)
+    st.on_observed_position(_pos(LOCAL, source="mqtt"))
+    assert st.node(LOCAL).position.kind == "remote"
+    st.on_local_node_id(LOCAL)  # a relabel must not promote it either
+    assert st.node(LOCAL).position.kind == "remote"
+    st.on_observed_position(_pos(LOCAL, source="mesh"))
+    assert st.node(LOCAL).position.kind == "local"
+
+
+def test_the_node_table_is_bounded_and_keeps_the_local_node():
+    st = MeshState(max_nodes=3)
+    st.on_local_node_id(LOCAL)
+    st.on_nodeinfo(NodeInfo(node_id=LOCAL))  # never heard, yet must survive
+    now = datetime.now(UTC)
+    for i in range(1, 6):
+        st.on_nodeinfo(NodeInfo(node_id=f"!0000000{i}", last_heard=now + timedelta(seconds=i)))
+    ids = {n.info.node_id for n in st.nodes()}
+    assert len(ids) == 3 and LOCAL in ids
+    assert {"!00000004", "!00000005"} <= ids  # the most recently heard stay

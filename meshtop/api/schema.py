@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 from datetime import UTC, datetime
 from typing import Any
 
@@ -38,6 +39,11 @@ def _age(dt: datetime | None, now: datetime) -> int | None:
     return max(0, int((now - dt).total_seconds()))
 
 
+def _num(x: float | None) -> float | None:
+    """JSON has no NaN or infinity: such a value from a remote node is reported absent."""
+    return x if x is None or math.isfinite(x) else None
+
+
 def node_json(rec: NodeRecord, *, local_id: str, live: bool, now: datetime) -> dict[str, Any]:
     n = rec.info
     tel = rec.telemetry
@@ -54,25 +60,25 @@ def node_json(rec: NodeRecord, *, local_id: str, live: bool, now: datetime) -> d
         "age_s": _age(n.last_heard, now),
         "heard_via": rec.heard_via,
         "live": live,
-        "snr": n.snr,
+        "snr": _num(n.snr),
         "rssi": n.rssi,
         "hops_away": n.hops_away,
         "telemetry": None
         if tel is None
         else {
             "battery_level": tel.battery_level,
-            "voltage": tel.voltage,
+            "voltage": _num(tel.voltage),
             "uptime_seconds": tel.uptime_seconds,
-            "channel_util": tel.channel_utilization,
-            "air_util_tx": tel.air_util_tx,
+            "channel_util": _num(tel.channel_utilization),
+            "air_util_tx": _num(tel.air_util_tx),
             "observed": iso(tel.timestamp),
         },
         "position": None
         if pos is None
         else {
-            "lat": pos.lat,
-            "lon": pos.lon,
-            "alt": pos.alt,
+            "lat": _num(pos.lat),
+            "lon": _num(pos.lon),
+            "alt": _num(pos.alt),
             "observed": iso(pos.observed),
             "age_s": _age(pos.observed, now),
             "kind": pos.kind,
@@ -106,11 +112,11 @@ def fix_json(pos: Position | None, now: datetime) -> dict[str, Any]:
     return {
         "fix": {
             "node_id": api_id(pos.node_id),
-            "lat": pos.lat,
-            "lon": pos.lon,
-            "alt": pos.alt,
-            "speed_knots": pos.speed,
-            "course": pos.course,
+            "lat": _num(pos.lat),
+            "lon": _num(pos.lon),
+            "alt": _num(pos.alt),
+            "speed_knots": _num(pos.speed),
+            "course": _num(pos.course),
             "sats": pos.sats,
             "observed": iso(pos.timestamp),
             "age_s": _age(pos.timestamp, now),

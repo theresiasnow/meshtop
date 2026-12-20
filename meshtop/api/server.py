@@ -9,23 +9,28 @@ from __future__ import annotations
 
 import hmac
 import json
+import os
 import socket
+import socketserver
 import threading
 from collections.abc import Callable
 from datetime import UTC, datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
-from urllib.parse import parse_qs, urlsplit
+from urllib.parse import parse_qs, unquote, urlsplit
 
 from loguru import logger
 
 from meshtop.api import schema
 from meshtop.api.token import default_token_path, load_or_create_token
 from meshtop.config import ApiConfig
+from meshtop.netutil import is_loopback
 from meshtop.state import MeshState
 
-MAX_DRAIN = 1 << 20
+MAX_DRAIN = 4096  # no endpoint takes a body: drain a little so a reply is not a reset, no more
+MAX_CONNECTIONS = 32
+REQUEST_TIMEOUT = 10.0  # seconds per socket read: a stalled client cannot hold a thread
 MAX_LIMIT = 1000
 DEFAULT_LIMIT = 100
 _LOCAL_NAMES = {"localhost", "127.0.0.1", "::1"}
@@ -47,25 +52,57 @@ def _split_host(value: str) -> tuple[str, str]:
     return name, port
 
 
+def _uint(raw: str) -> int | None:
+    """A non-negative decimal integer of at most 18 ASCII digits, else None.
+
+    ``str.isdigit`` alone accepts characters such as "²" that ``int`` then rejects."""
+    if raw.isascii() and raw.isdigit() and len(raw) <= 18:
+        return int(raw)
+    return None
+
+
 def _digits(raw: str, what: str) -> int:
-    if not raw.isdigit() or len(raw) > 18:
+    value = _uint(raw)
+    if value is None:
         raise ApiError(422, "invalid_request", f"{what} must be a non-negative integer")
-    return int(raw)
+    return value
 
 
 class _Server(ThreadingHTTPServer):
     daemon_threads = True
+    # On Windows SO_REUSEADDR lets another local process bind the same port and read the tokens.
+    allow_reuse_address = os.name != "nt"
     api: ApiServer
+
+    def __init__(self, *args: Any, **kwargs: Any) -> None:
+        self._slots = threading.BoundedSemaphore(MAX_CONNECTIONS)
+        super().__init__(*args, **kwargs)
 
     def server_bind(self) -> None:
         if self.address_family == socket.AF_INET6:
             self.socket.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY, 1)
-        super().server_bind()
+        # Not HTTPServer.server_bind: its getfqdn() lookup can stall for seconds.
+        socketserver.TCPServer.server_bind(self)
+        host, port = self.server_address[:2]
+        self.server_name, self.server_port = str(host), port
+
+    def process_request(self, request: Any, client_address: Any) -> None:
+        if not self._slots.acquire(blocking=False):
+            self.shutdown_request(request)  # too many open connections: refuse, never queue
+            return
+        super().process_request(request, client_address)
+
+    def process_request_thread(self, request: Any, client_address: Any) -> None:
+        try:
+            super().process_request_thread(request, client_address)
+        finally:
+            self._slots.release()
 
 
 class _Handler(BaseHTTPRequestHandler):
     server_version = "meshtop"
     sys_version = ""
+    timeout = REQUEST_TIMEOUT
 
     def log_message(self, format: str, *args: Any) -> None:
         logger.debug("api: " + format % args)
@@ -107,8 +144,8 @@ class _Handler(BaseHTTPRequestHandler):
         self._reply(err.status, body, err.headers)
 
     def _host_ok(self) -> bool:
-        if self.api.allow_remote:
-            return True
+        if self.api.allow_remote and not is_loopback(self.api.host):
+            return True  # bound for other machines, so any Host is expected; the token is the gate
         name, port = _split_host(self.headers.get("Host", ""))
         if port and port != str(self.api.port):
             return False
@@ -124,8 +161,7 @@ class _Handler(BaseHTTPRequestHandler):
         """Read (and discard) any body before replying, so an early error is not turned into a
         connection reset: closing with unread data makes the OS send RST and the client loses
         the response. Bounded: nothing is parsed and a huge body is only partly drained."""
-        length = self.headers.get("Content-Length", "")
-        left = min(int(length), MAX_DRAIN) if length.isdigit() else 0
+        left = min(_uint(self.headers.get("Content-Length", "")) or 0, MAX_DRAIN)
         while left > 0:
             chunk = self.rfile.read(min(left, 65536))
             if not chunk:
@@ -172,14 +208,14 @@ class _Handler(BaseHTTPRequestHandler):
         if path == "/v1/nodes":
             return api.nodes()
         if node:
-            found = api.node(path.rsplit("/", 1)[1])
+            found = api.node(unquote(path.rsplit("/", 1)[1]))
             if found is None:
                 raise ApiError(404, "not_found", "no such node")
             return found
         if path == "/v1/position":
             return schema.fix_json(api.state.local_fix(), datetime.now(UTC))
         if msg:
-            rec = api.state.message(path.rsplit("/", 1)[1])
+            rec = api.state.message(unquote(path.rsplit("/", 1)[1]))
             if rec is None:
                 raise ApiError(404, "not_found", "no such message")
             return schema.message_json(rec)
@@ -213,7 +249,8 @@ class ApiServer:
     @property
     def port(self) -> int:
         """The port actually bound once started (the config may say 0), else the configured one."""
-        return self._httpd.server_address[1] if self._httpd else self.cfg.port
+        httpd = self._httpd  # a request in flight while stop() runs must not see None halfway
+        return httpd.server_address[1] if httpd else self.cfg.port
 
     def start(self) -> None:
         with self._lock:
@@ -234,7 +271,8 @@ class ApiServer:
             )
             self._thread.start()
         scope = "loopback only" if not self.allow_remote else "REACHABLE FROM OTHER MACHINES"
-        logger.info(f"local API listening on {self.host}:{self.port} ({scope}); token in {path}")
+        shown = f"[{self.host}]" if ":" in self.host else self.host
+        logger.info(f"local API listening on {shown}:{self.port} ({scope}); token in {path}")
 
     def stop(self) -> None:
         with self._lock:
