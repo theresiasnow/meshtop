@@ -64,7 +64,6 @@ def test_no_live_link_refuses_and_opens_no_connection(monkeypatch):
         "!ffffffff",
         LOCAL,
         "Bob",
-        "!BBBBBBBB",
         "!bbbbbbb",
         "meshtastic:!bbbbbbbb",
         "",
@@ -137,11 +136,58 @@ def test_a_nak_is_failed_with_its_reason(rt):
     assert got.state == "failed" and got.detail == "MAX_RETRANSMIT"
 
 
-def test_an_ack_is_not_claimed_when_the_local_node_is_unknown(rt):
+def test_an_ack_from_neither_the_destination_nor_us_is_not_delivery(rt):
     rec = rt.send_mesh_text(OTHER, "hi")
-    rt.mesh.on_local_node_id("")  # identity lost: cannot tell implicit from explicit
-    rt.iface_.respond(rt.iface_.sent[0].id, frm=OTHER_NUM)
+    rt.iface_.respond(rt.iface_.sent[0].id, frm=0xCCCCCCCC)
     assert _state(rt, rec) == "relayed"
+
+
+def test_the_destinations_ack_still_counts_after_an_implicit_one(rt):
+    rec = rt.send_mesh_text(OTHER, "hi")
+    packet_id = rt.iface_.sent[0].id
+    rt.iface_.respond(packet_id, frm=LOCAL_NUM)  # the library drops its handler here...
+    assert _state(rt, rec) == "relayed"
+    rt.iface_.respond(packet_id, frm=OTHER_NUM)  # ...so we must have asked it to keep listening
+    assert _state(rt, rec) == "acked"
+
+
+def test_a_response_that_beats_the_record_is_buffered_and_applied(rt):
+    from meshtop.runtime import _Pending
+
+    pending = _Pending(OTHER)
+    ack = {"from": OTHER_NUM, "decoded": {"portnum": "ROUTING_APP", "routing": {}}}
+    rt._on_mesh_response(pending, ack)  # arrives before any record exists
+    rec = rt.mesh.add_outbound(dest=OTHER, text="x", channel_index=0, state="queued_to_radio")
+    for early in pending.attach(rec.id):
+        rt._apply_response(pending, early)
+    assert _state(rt, rec) == "acked"
+
+
+def test_uppercase_node_ids_are_normalised(rt):
+    rec = rt.send_mesh_text("!BBBBBBBB", "hi")
+    assert rec.peer == OTHER and rt.iface_.sent[0].dest == OTHER
+
+
+def test_a_broadcast_does_not_ask_for_an_ack_and_a_relayed_one_never_expires(rt):
+    rec = rt.send_mesh_text("^all", "hello", allow_broadcast=True, ack_timeout=0.1)
+    assert rt.iface_.sent[0].wantAck is False
+    rt.iface_.respond(rt.iface_.sent[0].id, frm=LOCAL_NUM)
+    time.sleep(0.3)
+    assert _state(rt, rec) == "relayed"
+
+
+def test_a_finished_message_drops_its_timer(rt):
+    rec = rt.send_mesh_text(OTHER, "hi", ack_timeout=60)
+    assert rec.id in rt._ack_timers
+    rt.iface_.respond(rt.iface_.sent[0].id, frm=OTHER_NUM)
+    assert rt._ack_timers == {}
+
+
+def test_a_library_exit_is_a_failed_send_not_a_dead_thread(rt):
+    rt.iface_.fail_with = SystemExit(1)
+    with pytest.raises(MeshSendError) as err:
+        rt.send_mesh_text(OTHER, "hi")
+    assert err.value.code == "transmit_failed" and err.value.record.state == "failed"
 
 
 def test_a_data_reply_is_not_an_acknowledgement(rt):

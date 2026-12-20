@@ -35,8 +35,12 @@ class FakeMeshInterface(SimpleNamespace):
             self._handlers[packet.id] = (kw["onResponse"], kw.get("onResponseAckPermitted", False))
         return packet
 
+    def _addResponseHandler(self, request_id, callback, ackPermitted=False):
+        self._handlers[request_id] = (callback, ackPermitted)
+
     def respond(self, packet_id, *, frm, reason="NONE"):
-        """Deliver a routing response for ``packet_id`` as the library would."""
+        """Deliver a routing response for ``packet_id`` as the library would: a handler fires
+        once and is then dropped, and a plain ACK only reaches one that allows it."""
         callback, ack_ok = self._handlers[packet_id]
         if reason == "NONE" and not ack_ok:
             return False

@@ -76,6 +76,40 @@ class MeshSendError(Exception):
         self.code, self.record = code, record
 
 
+def _node_num(node_id: Any) -> int | None:
+    """``!aabbccdd`` -> its number, or None for anything else."""
+    if isinstance(node_id, str) and _NODE_ID.fullmatch(node_id):
+        return int(node_id[1:], 16)
+    return None
+
+
+class _Pending:
+    """One send awaiting its record, shared with the library's response callback.
+
+    A response can arrive before the record exists (the reader thread is separate): it is buffered
+    here and applied once the record is attached."""
+
+    def __init__(self, dest: str) -> None:
+        self.dest = dest
+        self.msg_id = ""
+        self._lock = threading.Lock()
+        self._early: list[dict] = []
+
+    def buffer(self, p: dict) -> bool:
+        """True when the record is not attached yet and ``p`` was kept for later."""
+        with self._lock:
+            if self.msg_id:
+                return False
+            self._early.append(p)
+            return True
+
+    def attach(self, msg_id: str) -> list[dict]:
+        with self._lock:
+            self.msg_id = msg_id
+            early, self._early = self._early, []
+            return early
+
+
 def _app_version() -> str:
     from importlib.metadata import PackageNotFoundError, version
 
@@ -215,7 +249,7 @@ class Runtime:
         self.add_listener(self.mesh)
 
         self._send_lock = threading.Lock()  # serialises sends and hands each its packet id
-        self._ack_timers: set[threading.Timer] = set()
+        self._ack_timers: dict[str, threading.Timer] = {}
         self._connect_lock = threading.Lock()
         self._state_lock = threading.Lock()
         self._state = ConnectionState.IDLE
@@ -634,7 +668,7 @@ class Runtime:
             self._safe_stop(sink)
         if self.api_server:
             self._safe_stop(self.api_server)
-        for timer in list(self._ack_timers):
+        for timer in list(self._ack_timers.values()):
             timer.cancel()
             timer.join(timeout=1)
         self._ack_timers.clear()
@@ -668,6 +702,8 @@ class Runtime:
         from meshtop.textutil import strip_controls
 
         text = strip_controls(text)
+        if dest.startswith("!"):
+            dest = dest.lower()  # node ids are case-insensitive hex; the library wants lowercase
         broadcast = dest == "^all"
         if broadcast and not allow_broadcast:
             raise MeshSendError("invalid_destination", "broadcast is not allowed")
@@ -686,7 +722,7 @@ class Runtime:
             iface = self.iface()
             if iface is None:
                 raise MeshSendError("transport_unavailable", "the mesh link is down")
-            box: dict[str, str] = {}
+            pending = _Pending(dest)
             try:
                 from meshtastic import portnums_pb2
 
@@ -695,12 +731,12 @@ class Runtime:
                     text.encode("utf-8"),
                     destinationId=dest,
                     portNum=portnums_pb2.PortNum.TEXT_MESSAGE_APP,
-                    wantAck=True,
-                    onResponse=lambda p: self._on_mesh_response(box, p),
+                    wantAck=not broadcast,  # a broadcast has no destination to ACK it
+                    onResponse=lambda p: self._on_mesh_response(pending, p),
                     onResponseAckPermitted=True,
                     channelIndex=channel_index,
                 )
-            except Exception as exc:
+            except (Exception, SystemExit) as exc:  # the library calls sys.exit on some errors
                 failed = self.mesh.add_outbound(
                     dest=dest,
                     text=text,
@@ -716,47 +752,68 @@ class Runtime:
                 state="queued_to_radio",
                 native_id=str(getattr(packet, "id", "") or ""),
             )
-            box["id"] = rec.id  # a response that raced us waits on _send_lock, then finds it
             self._arm_ack_timer(rec.id, ack_timeout)
+        # Responses that raced the record above were buffered; apply them in order now.
+        for early in pending.attach(rec.id):
+            self._apply_response(pending, early)
         return rec
 
-    def _on_mesh_response(self, box: dict[str, str], p: dict) -> None:
-        """Map a routing response to a delivery state. Runs on the device reader thread."""
+    def _on_mesh_response(self, pending: _Pending, p: dict) -> None:
+        """A response from the device library. Runs on its reader thread, so it never waits on
+        the send lock: a response that beats the record's creation is buffered instead."""
         decoded = p.get("decoded") or {}
-        routing = decoded.get("routing")
-        if decoded.get("portnum") != "ROUTING_APP" and routing is None:
+        if decoded.get("portnum") != "ROUTING_APP" and "routing" not in decoded:
             return  # a data reply, not an acknowledgement
-        if not self._send_lock.acquire(timeout=5):
+        if pending.buffer(p):
             return
-        try:
-            msg_id = box.get("id")
-        finally:
-            self._send_lock.release()
-        if msg_id is None:
-            return
-        reason = (routing or {}).get("errorReason", "NONE")
+        self._apply_response(pending, p)
+
+    def _apply_response(self, pending: _Pending, p: dict) -> None:
+        msg_id = pending.msg_id
+        decoded = p.get("decoded") or {}
+        reason = (decoded.get("routing") or {}).get("errorReason", "NONE")
         if reason != "NONE":
             self.mesh.set_message_state(msg_id, "failed", str(reason))
+            self._cancel_ack_timer(msg_id)
             return
-        local = self.mesh.local_node_id
         sender = p.get("from")
-        # An ACK from our own node is the implicit one (a neighbour was heard rebroadcasting it):
-        # the message is on its way, not confirmed. Only the destination's own ACK is "acked", and
-        # if we cannot tell who sent it we do not claim delivery.
-        if local and isinstance(sender, int) and sender != int(local[1:], 16):
+        if not isinstance(sender, int):
+            sender = _node_num(p.get("fromId"))
+        # Only the destination's own ACK is delivery. An ACK from our own node is the implicit
+        # one (a neighbour was heard rebroadcasting it): on its way, not confirmed. Anything we
+        # cannot attribute is never claimed as delivered.
+        if sender is not None and sender == _node_num(pending.dest):
             self.mesh.set_message_state(msg_id, "acked")
-        else:
-            self.mesh.set_message_state(msg_id, "relayed")
+            self._cancel_ack_timer(msg_id)
+            return
+        self.mesh.set_message_state(msg_id, "relayed")
+        # The library drops a response handler once it has fired, which would lose the
+        # destination's own ACK after an implicit one: ask it to keep listening.
+        request_id = decoded.get("requestId")
+        add = getattr(self.iface(), "_addResponseHandler", None)
+        if add is not None and request_id is not None and pending.dest != "^all":
+            try:
+                add(request_id, lambda q: self._on_mesh_response(pending, q), ackPermitted=True)
+            except Exception as exc:
+                logger.debug(f"could not keep listening for an ACK: {exc}")
 
     def _arm_ack_timer(self, msg_id: str, timeout: float) -> None:
         def fire() -> None:
-            self._ack_timers.discard(timer)
+            self._ack_timers.pop(msg_id, None)
+            rec = self.mesh.message(msg_id)
+            if rec and rec.peer == "^all" and rec.state == "relayed":
+                return  # a broadcast can only ever be implicitly ACKed: that is as good as it gets
             self.mesh.set_message_state(msg_id, "expired")
 
         timer = threading.Timer(timeout, fire)
         timer.daemon = True
-        self._ack_timers.add(timer)
+        self._ack_timers[msg_id] = timer
         timer.start()
+
+    def _cancel_ack_timer(self, msg_id: str) -> None:
+        timer = self._ack_timers.pop(msg_id, None)
+        if timer is not None:
+            timer.cancel()
 
     def reload_channels(self) -> None:
         for src in (self._source, self._observer):
