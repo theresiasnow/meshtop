@@ -5,6 +5,7 @@ from pathlib import Path
 
 import typer
 from loguru import logger
+from pydantic import ValidationError
 from rich.console import Console
 from rich.markup import escape
 
@@ -158,7 +159,13 @@ def main(
 ) -> None:
     tui = not no_tui
 
-    cfg = load_config(config)
+    try:
+        cfg = load_config(config)
+    except ValidationError as exc:
+        for err in exc.errors():
+            loc = ".".join(str(part) for part in err["loc"]) or "<root>"
+            typer.echo(strip_controls(f"config error: {config}: {loc}: {err['msg']}"), err=True)
+        raise typer.Exit(2) from None
     file_target = ConnectionTarget.from_config(cfg)  # before CLI overrides: what the file says
 
     if tui:
