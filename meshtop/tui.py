@@ -1292,7 +1292,7 @@ class MeshtopApp(App[None]):
         threading.Thread(target=_send, daemon=True).start()
 
     def _cmd_beacon(self, args: list[str]) -> None:
-        if not self._aprs:
+        if not self._aprs and not self._tnc:
             self.notify("APRS not configured", severity="warning")
             return
         if not args:
@@ -1300,20 +1300,21 @@ class MeshtopApp(App[None]):
             self.notify(f"Beacon: {state}")
             return
         action = args[0].lower()
-        if action == "on":
-            self._beacon_enabled = True
-            if self._aprs:
-                self._aprs.beacon_enabled = True
-            self._refresh_sinks()
-            self.notify("Beacon ON — position will be transmitted", title="APRS")
-        elif action == "off":
-            self._beacon_enabled = False
-            if self._aprs:
-                self._aprs.beacon_enabled = False
-            self._refresh_sinks()
-            self.notify("Beacon OFF — position NOT transmitted", title="APRS")
-        else:
+        if action not in ("on", "off"):
             self.notify("Usage: beacon [on|off]", severity="warning")
+            return
+        enabled = action == "on"
+        self._beacon_enabled = enabled
+        # One switch for every path that can transmit our position: APRS-IS and the RF TNC.
+        if self._aprs:
+            self._aprs.beacon_enabled = enabled
+        if self._tnc:
+            self._tnc.beacon_enabled = enabled
+        self._refresh_sinks()
+        if enabled:
+            self.notify("Beacon ON — position will be transmitted", title="APRS")
+        else:
+            self.notify("Beacon OFF — position NOT transmitted (APRS-IS and TNC)", title="APRS")
 
     def _cmd_pos(self, args: list[str]) -> None:
         if args and args[0].lower() == "send":

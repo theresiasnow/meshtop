@@ -116,6 +116,7 @@ class AprsTncSource:
         self._thread: threading.Thread | None = None
         self._beacon_thread: threading.Thread | None = None
         self._last_pos: Position | None = None
+        self.beacon_enabled: bool = True  # runtime stop-transmitting switch (TUI `beacon off`)
         self._lock = threading.Lock()
 
     # ------------------------------------------------------------------ public
@@ -305,9 +306,14 @@ class AprsTncSource:
         interval = self._cfg.beacon_interval
         time.sleep(interval)  # initial delay
         while self._running:
-            if self._last_pos and self._connected and is_fresh(self._last_pos):
-                try:
-                    self.send_position(self._last_pos)
-                except Exception as e:
-                    logger.warning(f"APRS beacon error: {e}")
+            self._beacon_once()
             time.sleep(interval)
+
+    def _beacon_once(self) -> None:
+        pos = self._last_pos
+        if not self.beacon_enabled or not pos or not self._connected or not is_fresh(pos):
+            return
+        try:
+            self.send_position(pos)
+        except Exception as e:
+            logger.warning(f"APRS beacon error: {e}")

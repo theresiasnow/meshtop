@@ -70,3 +70,83 @@ def test_aprs_position_str_format():
     # Should start with ! and contain lat/lon separator /
     assert s[0] == "!"
     assert "/" in s
+
+
+def _beaconing_tnc():
+    """A TNC source with a fresh fix and a recorder in place of the radio."""
+    from meshtop.config import TncSourceConfig
+    from meshtop.sources.aprs_tnc import AprsTncSource
+
+    src = AprsTncSource(TncSourceConfig(enabled=True, callsign="N0CALL", beacon_interval=600))
+    sent = []
+    src.send_position = sent.append  # type: ignore[method-assign]
+    src._connected = True
+    src._last_pos = Position(lat=59.0, lon=18.0, alt=10.0, fix=True, timestamp=datetime.now(UTC))
+    return src, sent
+
+
+def test_beacon_once_transmits_a_fresh_fix_by_default():
+    """Positive control for the switch test below: the same setup does transmit."""
+    src, sent = _beaconing_tnc()
+    src._beacon_once()
+    assert sent == [src._last_pos]
+
+
+def test_beacon_off_stops_the_tnc_rf_beacon():
+    """`beacon off` must silence the RF path too, not only APRS-IS (#50)."""
+    src, sent = _beaconing_tnc()
+    src.beacon_enabled = False
+    src._beacon_once()
+    assert sent == []
+    src.beacon_enabled = True
+    src._beacon_once()
+    assert len(sent) == 1
+
+
+def _tui_stub(*, aprs=None, tnc=None):
+    from types import SimpleNamespace
+
+    notes = []
+    stub = SimpleNamespace(
+        _aprs=aprs,
+        _tnc=tnc,
+        _beacon_enabled=True,
+        _refresh_sinks=lambda: None,
+        notify=lambda msg, **kw: notes.append(msg),
+    )
+    return stub, notes
+
+
+def test_tui_beacon_off_reaches_the_tnc_without_an_aprs_is_sink():
+    from types import SimpleNamespace
+
+    from meshtop.tui import MeshtopApp
+
+    tnc = SimpleNamespace(beacon_enabled=True)
+    stub, notes = _tui_stub(tnc=tnc)
+    MeshtopApp._cmd_beacon(stub, ["off"])
+    assert tnc.beacon_enabled is False
+    assert stub._beacon_enabled is False
+    assert "TNC" in notes[-1]  # the notice says what was silenced
+    MeshtopApp._cmd_beacon(stub, ["on"])
+    assert tnc.beacon_enabled is True
+
+
+def test_tui_beacon_off_switches_both_paths_together():
+    from types import SimpleNamespace
+
+    from meshtop.tui import MeshtopApp
+
+    aprs = SimpleNamespace(beacon_enabled=True)
+    tnc = SimpleNamespace(beacon_enabled=True)
+    stub, _ = _tui_stub(aprs=aprs, tnc=tnc)
+    MeshtopApp._cmd_beacon(stub, ["off"])
+    assert (aprs.beacon_enabled, tnc.beacon_enabled) == (False, False)
+
+
+def test_tui_beacon_with_nothing_configured_says_so():
+    from meshtop.tui import MeshtopApp
+
+    stub, notes = _tui_stub()
+    MeshtopApp._cmd_beacon(stub, ["off"])
+    assert notes == ["APRS not configured"]
