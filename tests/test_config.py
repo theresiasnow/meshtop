@@ -197,3 +197,23 @@ def test_listener_ports_accept_valid_values(model, port):
     from meshtop import config
 
     assert getattr(config, model)(port=port).port == port
+
+
+@pytest.mark.parametrize("delay", [0, 0.0, 0.49, -1])
+def test_retry_delay_rejects_values_that_would_hammer_the_peer(delay):
+    from pydantic import ValidationError
+
+    with pytest.raises(ValidationError, match="retry_delay"):
+        SourceConfig(retry_delay=delay)
+
+
+@pytest.mark.parametrize("delay", [0.5, 2.0, 300.0])
+def test_retry_delay_accepts_sane_values(delay):
+    assert SourceConfig(retry_delay=delay).retry_delay == delay
+
+
+def test_retry_delay_above_the_cap_is_still_rejected():
+    from pydantic import ValidationError
+
+    with pytest.raises(ValidationError, match="retry_delay"):
+        SourceConfig(retry_delay=301)

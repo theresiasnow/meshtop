@@ -99,6 +99,8 @@ class TcpSourceConfig(BaseModel):
 
 SourceType = Literal["serial", "lora", "ble", "tcp", "none"]
 
+MIN_RETRY_DELAY = 0.5  # seconds; shortest pause between connection attempts accepted
+
 
 class SourceConfig(BaseModel):
     type: SourceType = "none"
@@ -109,8 +111,17 @@ class SourceConfig(BaseModel):
     tcp: TcpSourceConfig = TcpSourceConfig()
     # Connection lifecycle (applies to the configured/startup connect and auto-reconnect)
     connect_attempts: int = Field(default=3, ge=1, le=20)  # bounded: total tries per connect
-    retry_delay: float = Field(default=2.0, ge=0.0, le=300.0)  # seconds between tries
+    retry_delay: float = Field(default=2.0, le=300.0)  # seconds between tries (>= MIN_RETRY_DELAY)
     auto_reconnect: bool = False  # re-run the bounded connect after the link drops
+
+    @field_validator("retry_delay")
+    @classmethod
+    def _retry_delay_is_not_a_hammer(cls, v: float) -> float:
+        # 0 would fire connect_attempts back-to-back tries at a broker, node or BLE stack, and
+        # zero out the auto-reconnect backoff (retry_delay * 2**cycles).
+        if v < MIN_RETRY_DELAY:
+            raise ValueError(f"retry_delay must be at least {MIN_RETRY_DELAY} s, got {v}")
+        return v
 
 
 class NmeaServerConfig(BaseModel):

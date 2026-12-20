@@ -5,7 +5,7 @@ baud = 9600
 
 # Connection lifecycle: the configured source is connected with a bounded retry (never forever).
 connect_attempts = 3       # total tries when connecting (startup / auto-reconnect)
-retry_delay      = 2.0     # seconds between tries
+retry_delay      = 2.0     # seconds between tries (minimum 0.5)
 auto_reconnect   = false   # re-run the bounded connect after the link drops
 
 [source.lora]
