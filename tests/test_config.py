@@ -178,3 +178,22 @@ def test_load_is_quiet_when_the_file_is_explicit(tmp_path):
 
 def test_load_does_not_warn_about_a_disabled_tnc_without_interval(tmp_path):
     assert "beacon_interval" not in _logged(tmp_path, "[tnc]\nenabled = false\n")
+
+
+@pytest.mark.parametrize("model", ["NmeaServerConfig", "GpsdConfig", "RigtopConfig"])
+@pytest.mark.parametrize("port", [-1, 65536, 100000])
+def test_listener_ports_reject_values_outside_the_tcp_range(model, port):
+    from pydantic import ValidationError
+
+    from meshtop import config
+
+    with pytest.raises(ValidationError, match="port"):
+        getattr(config, model)(port=port)
+
+
+@pytest.mark.parametrize("model", ["NmeaServerConfig", "GpsdConfig", "RigtopConfig"])
+@pytest.mark.parametrize("port", [0, 1, 20110, 65535])
+def test_listener_ports_accept_valid_values(model, port):
+    from meshtop import config
+
+    assert getattr(config, model)(port=port).port == port

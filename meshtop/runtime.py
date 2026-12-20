@@ -316,6 +316,11 @@ class Runtime:
             return None
         return getattr(src, "_iface", None)
 
+    @staticmethod
+    def _bound(sink, configured: int) -> int:
+        # A started listener reports the port it really bound (config may say 0).
+        return sink.port if sink is not None else configured
+
     def active_summary(self) -> list[str]:
         """Short, secret-free lines describing what this runtime will transmit/connect to."""
         cfg = self.cfg
@@ -337,11 +342,14 @@ class Runtime:
         if cfg.aprs.enabled:
             lines.append(f"APRS-IS beacon -> {cfg.aprs.server}:{cfg.aprs.port}")
         if cfg.nmea_server.enabled:
-            lines.append(f"NMEA server {cfg.nmea_server.host}:{cfg.nmea_server.port}")
+            port = self._bound(self.nmea_server, cfg.nmea_server.port)
+            lines.append(f"NMEA server {cfg.nmea_server.host}:{port}")
         if cfg.gpsd.enabled:
-            lines.append(f"gpsd server {cfg.gpsd.host}:{cfg.gpsd.port}")
+            port = self._bound(self.gpsd_sink, cfg.gpsd.port)
+            lines.append(f"gpsd server {cfg.gpsd.host}:{port}")
         if cfg.rigtop.enabled:
-            lines.append(f"rigtop server {cfg.rigtop.host}:{cfg.rigtop.port}")
+            port = self._bound(self.rigtop_sink, cfg.rigtop.port)
+            lines.append(f"rigtop server {cfg.rigtop.host}:{port}")
         if cfg.bridge.routes:
             lines.append(f"bridge routes: {len(cfg.bridge.routes)}")
         gw = cfg.bridge.gateway

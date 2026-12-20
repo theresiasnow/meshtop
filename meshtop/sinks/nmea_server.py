@@ -82,10 +82,12 @@ class NmeaServer:
         self._stop = threading.Event()
         self._server_sock: socket.socket | None = None
         self._accept_thread: threading.Thread | None = None
+        self._bound_port: int | None = None
 
     @property
     def port(self) -> int:
-        return self._cfg.port
+        # The configured port may be 0 (OS-assigned): report what is actually bound.
+        return self._cfg.port if self._bound_port is None else self._bound_port
 
     @property
     def client_count(self) -> int:
@@ -95,6 +97,7 @@ class NmeaServer:
     def start(self) -> None:
         self._stop.clear()
         self._server_sock = listen_socket("NMEA server", self._cfg.host, self._cfg.port)
+        self._bound_port = self._server_sock.getsockname()[1]
         self._server_sock.settimeout(1.0)
         self._accept_thread = threading.Thread(
             target=self._accept_loop, daemon=True, name="nmea-accept"
@@ -108,6 +111,7 @@ class NmeaServer:
                 self._server_sock.close()
             except Exception:
                 pass
+        self._bound_port = None
         if self._accept_thread:
             self._accept_thread.join(timeout=3)
         with self._lock:
