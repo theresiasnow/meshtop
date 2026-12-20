@@ -1,3 +1,9 @@
+## v0.12.4 (2026-12-20)
+
+### Fix
+
+- **config**: put a floor of 0.5 s on source.retry_delay (#63)
+
 ## v0.12.3 (2026-12-20)
 
 ### Fix
