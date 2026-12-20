@@ -63,7 +63,7 @@ def friendly_error(exc: Exception) -> str:
 
 ACK_TIMEOUT_S = 120.0  # no acknowledgement this long after sending: the message is "expired"
 MAX_TEXT_BYTES = 200
-_NODE_ID = re.compile(r"^![0-9a-f]{8}$")
+_NODE_ID = re.compile(r"![0-9a-f]{8}")  # used with fullmatch: "$" would allow a trailing newline
 _BROADCAST_ID = "!ffffffff"
 
 
@@ -672,7 +672,7 @@ class Runtime:
         if broadcast and not allow_broadcast:
             raise MeshSendError("invalid_destination", "broadcast is not allowed")
         if not broadcast:
-            if not _NODE_ID.match(dest) or dest == _BROADCAST_ID:
+            if not _NODE_ID.fullmatch(dest) or dest == _BROADCAST_ID:
                 raise MeshSendError("invalid_destination", "dest must be one node: !xxxxxxxx")
             if dest == self.mesh.local_node_id:
                 raise MeshSendError("invalid_destination", "dest is this station's own node")

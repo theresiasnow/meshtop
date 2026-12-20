@@ -58,7 +58,20 @@ def test_no_live_link_refuses_and_opens_no_connection(monkeypatch):
 
 
 @pytest.mark.parametrize(
-    "dest", ["^all", "!ffffffff", LOCAL, "Bob", "!BBBBBBBB", "!bbbbbbb", "meshtastic:!bbbbbbbb", ""]
+    "dest",
+    [
+        "^all",
+        "!ffffffff",
+        LOCAL,
+        "Bob",
+        "!BBBBBBBB",
+        "!bbbbbbb",
+        "meshtastic:!bbbbbbbb",
+        "",
+        "!bbbbbbbb\n",
+        "!bbbbbbbb ",
+        "!bbbbbbbbb",
+    ],
 )
 def test_only_one_explicit_node_is_a_valid_destination(rt, dest):
     with pytest.raises(MeshSendError) as err:
