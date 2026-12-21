@@ -1,3 +1,9 @@
+## v0.17.0 (2026-12-21)
+
+### Feat
+
+- **api**: authenticated explicit send, docs and contract samples (#72)
+
 ## v0.16.0 (2026-12-20)
 
 ### Feat
