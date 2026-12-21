@@ -48,10 +48,10 @@ Notes:
 - **PR gate that enforces test quality.** None. CI runs lint, format, smoke and `pytest`; there
   is no coverage or mutation gate, so falsifiability rests on the review. (The global
   80%-coverage rule applies only where coverage is configured; it is not configured here.)
-- **Testing authority.** `CLAUDE.md` and the existing tests are the pattern: fake adapters and
+- **Testing authority.** The shared [testing strategy](https://github.com/theresiasnow/radio-ops/blob/main/TESTING.md).
+  `CLAUDE.md` and the existing tests are the pattern: fake adapters and
   senders (`tests/test_bridge.py`), a pipeline harness (`tests/test_local_fix.py`), loopback
-  sockets on port 0 and captured loguru output (`tests/test_network_exposure.py`). There is no
-  separate testing document.
+  sockets on port 0 and captured loguru output (`tests/test_network_exposure.py`).
 
 Evidence tiers stay apart: these are unit and simulator tests. They support no claim about real
 Meshtastic hardware, BLE pairing, a TNC or an RF transmission; report anything involving real

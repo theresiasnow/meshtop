@@ -7,6 +7,8 @@ MeshTop: mesh communications over Meshtastic (more mesh transports are planned),
 
 Read all four shared documents before cross-product, backend, transport or plugin changes. Use the checked-out radio-ops documents when working inside its `apps/` submodules (locate the parent with `git rev-parse --show-superproject-working-tree`); otherwise read the linked canonical files from `main`. If unavailable, do not guess cross-product contracts; flag the blocker. Keep component docs here, shared docs in radio-ops.
 
+Read the shared [testing strategy](https://github.com/theresiasnow/radio-ops/blob/main/TESTING.md) before writing or reviewing tests.
+
 ## Boundaries
 
 - Owns mesh connections and mesh message state; APRS belongs to APRSd. Cross-network forwarding is an explicit, opt-in adapter that uses the APRSd API, never an embedded APRS clone.
