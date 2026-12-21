@@ -413,6 +413,10 @@ class ApiConfig(BaseModel):
     port: int = Field(default=8747, ge=0, le=65535)  # 0 = let the OS pick; logs/TUI show it
     allow_remote: bool = False
     token_file: str = ""  # empty = the default path
+    # A second, separate opt-in: without it the API cannot transmit anything.
+    allow_send: bool = False
+    send_per_min: int = Field(default=6, ge=1, le=30)  # accepted sends per minute, all clients
+    ack_timeout: float = Field(default=120.0, ge=10.0, le=3600.0)  # s until an unACKed send expires
 
     @model_validator(mode="after")
     def _loopback_unless_allowed(self) -> ApiConfig:

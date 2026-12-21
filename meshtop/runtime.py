@@ -65,6 +65,7 @@ ACK_TIMEOUT_S = 120.0  # no acknowledgement this long after sending: the message
 MAX_TEXT_BYTES = 200
 _NODE_ID = re.compile(r"![0-9a-f]{8}")  # used with fullmatch: "$" would allow a trailing newline
 _BROADCAST_ID = "!ffffffff"
+_UNSET_ID = "!00000000"  # node number 0 is "no node", never a destination
 
 
 class MeshSendError(Exception):
@@ -292,6 +293,7 @@ class Runtime:
                 app_version=_app_version(),
                 source_type=lambda: self.cfg.source.type,
                 observer=cfg.source.lora.observe,
+                send=self.send_mesh_text,
             )
 
         # Radio sources
@@ -434,7 +436,8 @@ class Runtime:
             lines.append(f"rigtop server {cfg.rigtop.host}:{port}")
         if cfg.api.enabled:
             port = self._bound(self.api_server, cfg.api.port)
-            lines.append(f"local API {cfg.api.host}:{port} (read-only)")
+            mode = "send enabled" if cfg.api.allow_send else "read-only"
+            lines.append(f"local API {cfg.api.host}:{port} ({mode})")
         if cfg.bridge.routes:
             lines.append(f"bridge routes: {len(cfg.bridge.routes)}")
         gw = cfg.bridge.gateway
@@ -708,13 +711,20 @@ class Runtime:
         if broadcast and not allow_broadcast:
             raise MeshSendError("invalid_destination", "broadcast is not allowed")
         if not broadcast:
-            if not _NODE_ID.fullmatch(dest) or dest == _BROADCAST_ID:
+            if not _NODE_ID.fullmatch(dest) or dest in (_BROADCAST_ID, _UNSET_ID):
                 raise MeshSendError("invalid_destination", "dest must be one node: !xxxxxxxx")
-            if dest == self.mesh.local_node_id:
+            local = self.mesh.local_node_id.lower()
+            if not local:
+                # Without our own id the "not to ourselves" rule cannot be enforced: fail closed.
+                raise MeshSendError("transport_unavailable", "the local node is not identified yet")
+            if dest == local:
                 raise MeshSendError("invalid_destination", "dest is this station's own node")
         if not 0 <= channel_index <= 7:
             raise MeshSendError("invalid_channel", "channel_index must be 0-7")
-        size = len(text.encode("utf-8"))
+        try:
+            size = len(text.encode("utf-8"))
+        except UnicodeEncodeError:  # e.g. a lone surrogate from JSON "\\ud800"
+            raise MeshSendError("invalid_text", "text is not valid Unicode") from None
         if not 1 <= size <= MAX_TEXT_BYTES or "\x00" in text:
             raise MeshSendError("invalid_text", f"text must be 1-{MAX_TEXT_BYTES} bytes")
 
@@ -737,6 +747,7 @@ class Runtime:
                     channelIndex=channel_index,
                 )
             except (Exception, SystemExit) as exc:  # the library calls sys.exit on some errors
+                logger.warning(f"mesh send failed: {type(exc).__name__}: {exc}")
                 failed = self.mesh.add_outbound(
                     dest=dest,
                     text=text,
@@ -744,7 +755,10 @@ class Runtime:
                     state="failed",
                     detail=type(exc).__name__,
                 )
-                raise MeshSendError("transmit_failed", f"send failed: {exc}", failed) from exc
+                # Fixed text: the exception may name a port, host or errno a client must not see.
+                raise MeshSendError(
+                    "transmit_failed", "the device refused the write", failed
+                ) from exc
             rec = self.mesh.add_outbound(
                 dest=dest,
                 text=text,

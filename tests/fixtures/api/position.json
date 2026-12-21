@@ -1,0 +1,13 @@
+{
+  "fix": {
+    "age_s": 0,
+    "alt": 0.0,
+    "course": 0.0,
+    "lat": 59.0,
+    "lon": 18.0,
+    "node_id": "meshtastic:!aaaaaaaa",
+    "observed": "2026-12-20T23:14:35Z",
+    "sats": 0,
+    "speed_knots": 0.0
+  }
+}

@@ -1,0 +1,13 @@
+{
+  "transports": [
+    {
+      "can_send": true,
+      "configured": true,
+      "connected": true,
+      "detail": "",
+      "kind": "serial",
+      "state": "connected",
+      "transport": "meshtastic"
+    }
+  ]
+}

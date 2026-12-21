@@ -211,6 +211,13 @@ aprs_to_mesh_per_min = 3       # per route
   already does is never forwarded again (loop guard). `sent` on a gateway leg means only that the
   target network accepted it; only APRSd's own ACK makes it `acked`.
 
+### Local API (optional, off by default)
+
+`[api] enabled = true` serves MeshTop's runtime state (nodes, telemetry, positions, messages and a
+live event stream) to other programs on this machine over a small versioned HTTP/JSON and SSE API:
+loopback only, bearer-token authenticated, read-only unless you also set `allow_send = true`, and a
+send always names exactly one node (no broadcast, no default route). See [docs/api.md](docs/api.md).
+
 ### Encryption keys (PSK)
 
 Keys are base64-encoded and set in the TOML file or via the `channel` command in the TUI.

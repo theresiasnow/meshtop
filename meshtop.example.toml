@@ -90,6 +90,11 @@ host         = "127.0.0.1"             # loopback IP only unless allow_remote = 
 port         = 8747                    # 0 = let the OS pick (the log and TUI show it)
 allow_remote = false
 # token_file = "/path/to/api-token"
+# Sending is a second, separate opt-in: one message to one explicitly named node, rate limited.
+allow_send   = false
+send_per_min = 6                       # accepted sends per minute, all clients together
+ack_timeout  = 120.0                   # seconds until an unacknowledged send is marked expired
+# See docs/api.md for the endpoints, delivery states and the event stream.
 
 # ── JS8Call two-way messaging ─────────────────────────────────────────────────
 [js8call]

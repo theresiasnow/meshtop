@@ -9,12 +9,15 @@ from __future__ import annotations
 
 import hmac
 import json
+import math
 import os
+import re
 import select
 import socket
 import socketserver
 import threading
 import time
+from collections import OrderedDict, deque
 from collections.abc import Callable
 from datetime import UTC, datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -28,9 +31,16 @@ from meshtop.api import schema
 from meshtop.api.token import default_token_path, load_or_create_token
 from meshtop.config import ApiConfig
 from meshtop.netutil import is_loopback
+from meshtop.runtime import MeshSendError
 from meshtop.state import Event, MeshState
 
-MAX_DRAIN = 4096  # no endpoint takes a body: drain a little so a reply is not a reset, no more
+MAX_BODY = 4096  # the only body is a short send request: keep this much, never more
+MAX_DRAIN = 65536  # read (and drop) up to this much so a refusal is not lost to a reset
+SEND_WAIT = 5.0  # seconds a send waits for the one before it (a stuck device write)
+SEND_KEYS = frozenset({"dest", "text", "channel_index", "client_ref", "via"})
+_CLIENT_REF = re.compile(r"[A-Za-z0-9._:-]{1,64}")
+IDEMPOTENCY_TTL = 24 * 3600.0
+MAX_CLIENT_REFS = 1000
 MAX_CONNECTIONS = 32
 REQUEST_TIMEOUT = 10.0  # seconds per socket read: a stalled client cannot hold a thread
 STREAM_KEEPALIVE = 15.0  # seconds of silence before an SSE comment line
@@ -42,10 +52,22 @@ _LOCAL_NAMES = {"localhost", "127.0.0.1", "::1"}
 
 
 class ApiError(Exception):
-    def __init__(self, status: int, code: str, message: str, headers: dict[str, str] | None = None):
+    def __init__(
+        self,
+        status: int,
+        code: str,
+        message: str,
+        headers: dict[str, str] | None = None,
+        extra: dict[str, Any] | None = None,
+    ):
         super().__init__(message)
         self.status, self.code, self.message = status, code, message
         self.headers = headers or {}
+        self.extra = extra or {}
+
+
+def _no_constant(name: str) -> Any:
+    raise ValueError(f"{name} is not a JSON number")
 
 
 def _split_host(value: str) -> tuple[str, str]:
@@ -155,7 +177,7 @@ class _Handler(BaseHTTPRequestHandler):
         self.wfile.write(data)
 
     def _error(self, err: ApiError) -> None:
-        body = {"error": {"code": err.code, "message": err.message}}
+        body = {"error": {"code": err.code, "message": err.message}, **err.extra}
         self._reply(err.status, body, err.headers)
 
     def _host_ok(self) -> bool:
@@ -173,15 +195,47 @@ class _Handler(BaseHTTPRequestHandler):
         return hmac.compare_digest(given.encode("utf-8"), self.api.token.encode("utf-8"))
 
     def _consume_body(self) -> None:
-        """Read (and discard) any body before replying, so an early error is not turned into a
-        connection reset: closing with unread data makes the OS send RST and the client loses
-        the response. Bounded: nothing is parsed and a huge body is only partly drained."""
-        left = min(_uint(self.headers.get("Content-Length", "")) or 0, MAX_DRAIN)
-        while left > 0:
-            chunk = self.rfile.read(min(left, 65536))
-            if not chunk:
-                break
-            left -= len(chunk)
+        """Read the request body (at most MAX_BODY bytes) before replying, so an early error is
+        not turned into a connection reset: closing with unread data makes the OS send RST and
+        the client loses the response. It is only parsed after the Host and token checks."""
+        declared = _uint(self.headers.get("Content-Length", "")) or 0
+        self._body_too_large = declared > MAX_BODY
+        left = min(declared, MAX_DRAIN)
+        kept = 0
+        deadline = time.monotonic() + REQUEST_TIMEOUT  # one slow-drip client cannot hold a thread
+        chunks = []
+        try:
+            while left > 0:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    raise TimeoutError
+                self.connection.settimeout(remaining)
+                chunk = self.rfile.read1(min(left, 65536))
+                if not chunk:
+                    break
+                if kept < MAX_BODY:
+                    chunks.append(chunk[: MAX_BODY - kept])
+                    kept += len(chunks[-1])
+                left -= len(chunk)
+        except OSError:  # includes the deadline: treat what arrived as the whole body
+            self.close_connection = True
+        self._body = b"".join(chunks)
+
+    def _read_json(self) -> dict[str, Any]:
+        ctype = self.headers.get("Content-Type", "").split(";")[0].strip().lower()
+        if ctype != "application/json":
+            raise ApiError(415, "unsupported_media_type", "Content-Type must be application/json")
+        if self.headers.get("Content-Length") is None:
+            raise ApiError(411, "length_required", "Content-Length required")
+        if self._body_too_large:
+            raise ApiError(413, "payload_too_large", f"body over {MAX_BODY} bytes")
+        try:
+            body = json.loads(self._body, parse_constant=_no_constant)
+        except ValueError, RecursionError:
+            raise ApiError(400, "invalid_json", "body is not valid JSON") from None
+        if not isinstance(body, dict):
+            raise ApiError(400, "invalid_json", "body must be a JSON object")
+        return body
 
     def _dispatch(self, method: str) -> None:
         self._consume_body()
@@ -205,7 +259,8 @@ class _Handler(BaseHTTPRequestHandler):
                     )
                 self._stream(query)
                 return
-            self._reply(200, self._route(method, path, query))
+            status, body = self._route(method, path, query)
+            self._reply(status, body)
         except ApiError as err:
             self._error(err)
         except Exception:
@@ -270,36 +325,44 @@ class _Handler(BaseHTTPRequestHandler):
         finally:
             api.release_stream()
 
-    def _route(self, method: str, path: str, query: dict[str, list[str]]) -> Any:
+    def _route(self, method: str, path: str, query: dict[str, list[str]]) -> tuple[int, Any]:
         api = self.api
         known = {"/v1", "/v1/transports", "/v1/nodes", "/v1/position", "/v1/messages"}
         node = path.startswith("/v1/nodes/") and path.count("/") == 3
         msg = path.startswith("/v1/messages/") and path.count("/") == 3
         if path not in known and not node and not msg:
             raise ApiError(404, "not_found", "no such endpoint")
-        if method != "GET":
+        allowed = ("GET", "POST") if path == "/v1/messages" else ("GET",)
+        if method not in allowed:
             raise ApiError(
-                405, "method_not_allowed", f"{method} not allowed", headers={"Allow": "GET"}
+                405,
+                "method_not_allowed",
+                f"{method} not allowed",
+                headers={"Allow": ", ".join(allowed)},
             )
+        if method == "POST":
+            if not api.cfg.allow_send:  # before the body is looked at: nothing to learn here
+                raise ApiError(403, "send_disabled", "sending is off: set [api] allow_send = true")
+            return api.post_message(self._read_json())
         if path == "/v1":
-            return api.info()
+            return 200, api.info()
         if path == "/v1/transports":
-            return {"transports": api.transports()}
+            return 200, {"transports": api.transports()}
         if path == "/v1/nodes":
-            return api.nodes()
+            return 200, api.nodes()
         if node:
             found = api.node(unquote(path.rsplit("/", 1)[1]))
             if found is None:
                 raise ApiError(404, "not_found", "no such node")
-            return found
+            return 200, found
         if path == "/v1/position":
-            return schema.fix_json(api.state.local_fix(), datetime.now(UTC))
+            return 200, schema.fix_json(api.state.local_fix(), datetime.now(UTC))
         if msg:
             rec = api.state.message(unquote(path.rsplit("/", 1)[1]))
             if rec is None:
                 raise ApiError(404, "not_found", "no such message")
-            return schema.message_json(rec)
-        return api.messages(query)
+            return 200, schema.message_json(rec)
+        return 200, api.messages(query)
 
 
 def _frame(event_id: int, kind: str, data: dict[str, Any]) -> str:
@@ -317,6 +380,7 @@ class ApiServer:
         app_version: str,
         source_type: Callable[[], str],
         observer: bool = False,
+        send: Callable[..., Any] | None = None,
     ) -> None:
         self.cfg = cfg
         self.state = state
@@ -332,6 +396,10 @@ class ApiServer:
         self._streams = 0
         self._streams_lock = threading.Lock()
         self._stopping = threading.Event()
+        self._send = send
+        self._send_gate = threading.Lock()  # idempotency, rate limit and the send are one step
+        self._sent_at: deque[float] = deque()  # monotonic times of recent accepted sends
+        self._refs: OrderedDict[str, tuple[float, tuple, str, dict[str, Any]]] = OrderedDict()
 
     @property
     def stop_event(self) -> threading.Event:
@@ -395,6 +463,8 @@ class ApiServer:
     def info(self) -> dict[str, Any]:
         local = self.state.local_node_id
         caps = ["nodes", "messages", "telemetry", "position", "events"]
+        if self.cfg.allow_send:
+            caps.append("send")
         if self._observer:
             caps.append("mqtt_observer")
         return {
@@ -426,7 +496,10 @@ class ApiServer:
 
     def transports(self) -> list[dict[str, Any]]:
         return schema.transports_json(
-            self.state.link(), self._source_type(), observer=self._observer
+            self.state.link(),
+            self._source_type(),
+            observer=self._observer,
+            can_send=self.cfg.allow_send and self._send is not None,
         )
 
     def nodes(self) -> dict[str, Any]:
@@ -445,6 +518,92 @@ class ApiServer:
         return schema.node_json(
             rec, local_id=self.state.local_node_id, live=live, now=datetime.now(UTC)
         )
+
+    def post_message(self, body: dict[str, Any]) -> tuple[int, dict[str, Any]]:
+        """Send one text to one explicitly named node. Never forwards, broadcasts or defaults."""
+        if self._send is None:
+            raise ApiError(409, "transport_unavailable", "this runtime cannot send")
+        extra = sorted(set(body) - SEND_KEYS)
+        if extra:
+            raise ApiError(422, "invalid_request", f"unknown field(s): {', '.join(extra)}")
+        dest, text = body.get("dest"), body.get("text")
+        if not isinstance(dest, str) or not isinstance(text, str):
+            raise ApiError(422, "invalid_request", "dest and text are required strings")
+        channel = body.get("channel_index", 0)
+        if isinstance(channel, bool) or not isinstance(channel, int) or not 0 <= channel <= 7:
+            raise ApiError(422, "invalid_request", "channel_index must be an integer 0-7")
+        ref = body.get("client_ref")
+        if ref is not None and not (isinstance(ref, str) and _CLIENT_REF.fullmatch(ref)):
+            raise ApiError(422, "invalid_request", "client_ref must be 1-64 of A-Za-z0-9._:-")
+        via = body.get("via", [])
+        if not isinstance(via, list) or not all(isinstance(v, str) for v in via) or len(via) > 16:
+            raise ApiError(422, "invalid_request", "via must be a list of up to 16 strings")
+        if any(v.lower() == "meshtop" for v in via):
+            raise ApiError(422, "loop_detected", "this message already passed through meshtop")
+        native = schema.native_id(dest)
+        fingerprint = (native.lower() if native.startswith("!") else native, text, channel)
+
+        if not self._send_gate.acquire(timeout=SEND_WAIT):
+            raise ApiError(503, "busy", "another send is stuck; try again shortly")
+        try:
+            return self._post_locked(native, text, channel, ref, fingerprint)
+        finally:
+            self._send_gate.release()
+
+    def _post_locked(
+        self,
+        native: str,
+        text: str,
+        channel: int,
+        ref: str | None,
+        fingerprint: tuple,
+    ) -> tuple[int, dict[str, Any]]:
+        now = time.monotonic()
+        if ref is not None:
+            prior = self._refs.get(ref)
+            if prior is not None and prior[0] > now:
+                if prior[1] != fingerprint:
+                    raise ApiError(409, "client_ref_conflict", "client_ref reused for another")
+                rec = self.state.message(prior[2])
+                return 200, schema.message_json(rec) if rec else prior[3]
+        window = self.cfg.send_per_min
+        while self._sent_at and now - self._sent_at[0] >= 60.0:
+            self._sent_at.popleft()
+        if len(self._sent_at) >= window:
+            wait = max(1, math.ceil(60.0 - (now - self._sent_at[0])))
+            raise ApiError(
+                429,
+                "rate_limited",
+                f"at most {window} sends per minute",
+                headers={"Retry-After": str(wait)},
+            )
+        try:
+            rec = self._send(native, text, channel, ack_timeout=self.cfg.ack_timeout)
+        except MeshSendError as exc:
+            if exc.code == "transport_unavailable":
+                raise ApiError(409, exc.code, str(exc)) from None
+            if exc.code == "transmit_failed":
+                self._sent_at.append(now)  # it may have reached the radio: it counts
+                raise ApiError(
+                    502,
+                    exc.code,
+                    str(exc),
+                    extra={"message": schema.message_json(exc.record)} if exc.record else None,
+                ) from None
+            raise ApiError(422, "invalid_request", str(exc)) from None
+        self._sent_at.append(now)
+        doc = schema.message_json(rec)
+        if ref is not None:
+            self._remember(ref, now, fingerprint, rec.id, doc)
+        return 201, doc
+
+    def _remember(
+        self, ref: str, now: float, fingerprint: tuple, msg_id: str, doc: dict[str, Any]
+    ) -> None:
+        self._refs[ref] = (now + IDEMPOTENCY_TTL, fingerprint, msg_id, doc)
+        self._refs.move_to_end(ref)
+        while len(self._refs) > MAX_CLIENT_REFS or next(iter(self._refs.values()))[0] <= now:
+            self._refs.popitem(last=False)
 
     def messages(self, query: dict[str, list[str]]) -> dict[str, Any]:
         args: dict[str, Any] = {"limit": DEFAULT_LIMIT}
