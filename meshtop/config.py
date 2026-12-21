@@ -229,8 +229,9 @@ class AprsdConfig(BaseModel):
         if not (self.enabled or self.inbound):
             return self
         if not is_loopback_http_url(self.url):
+            # The value is not repeated: it may carry a password.
             raise ValueError(
-                f"[aprsd] url {self.url!r} must be a plain http:// loopback IP URL "
+                "[aprsd] url must be a plain http:// loopback IP URL "
                 "(http://127.0.0.1:PORT or http://[::1]:PORT)"
             )
         if self.enabled and self.route is None:
@@ -528,11 +529,15 @@ class ConfigError(Exception):
 
 
 def load_config(path: Path) -> Config:
-    if not path.exists():
-        return Config()
+    # No exists() check first: it also says False when the file cannot be stat'ed, which would
+    # silently replace the operator's settings with the defaults.
     try:
         with path.open("rb") as f:
             data = tomllib.load(f)
+    except FileNotFoundError:
+        return Config()
+    except RecursionError as exc:
+        raise ConfigError(["TOML nesting too deep"]) from exc
     except OSError as exc:
         raise ConfigError([exc.strerror or str(exc)]) from exc
     except ValueError as exc:  # TOMLDecodeError, or UnicodeDecodeError for a non-UTF-8 file

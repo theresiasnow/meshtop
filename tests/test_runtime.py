@@ -1107,27 +1107,9 @@ def test_first_save_without_a_config_file_writes_the_defaults_target(tui_cwd, mo
     assert "Friends" in src.lora.channels
 
 
-def test_invalid_config_prints_short_errors_not_a_traceback(tmp_path, monkeypatch):
-    # The autouse fixture lifts the retry_delay floor for this file: restore it for this test.
-    monkeypatch.setattr("meshtop.config.MIN_RETRY_DELAY", 0.5)
-    path = tmp_path / "meshtop.toml"
-    path.write_text(
-        "[nmea_server]\nport = 70000\n[source]\nconnect_attempts = 0\nretry_delay = 0.1\n",
-        encoding="utf-8",
-    )
-    result = CliRunner().invoke(cli.app, ["--config", str(path), "--no-tui"])
-    assert result.exit_code == 2
-    assert isinstance(result.exception, SystemExit)  # a clean exit, not an uncaught error
-    assert result.stdout == ""  # errors go to stderr only
-    lines = result.stderr.splitlines()
-    assert len(lines) == 3 and all(line.startswith("config error:") for line in lines)
-    for key in ("nmea_server.port", "source.connect_attempts", "source.retry_delay"):
-        assert any(key in line for line in lines), key
-
-
 def test_config_error_is_printed_one_line_per_problem_on_stderr(tmp_path, monkeypatch):
     def fail(path):
-        raise ConfigError(["first \x1b[31mfault", "second fault"])
+        raise ConfigError(["first \x1b[31mfault", "second\nfault\tmore"])
 
     monkeypatch.setattr(cli, "load_config", fail)
     path = tmp_path / "meshtop.toml"
@@ -1137,5 +1119,5 @@ def test_config_error_is_printed_one_line_per_problem_on_stderr(tmp_path, monkey
     assert result.stdout == ""
     assert result.stderr.splitlines() == [
         f"config error: {path}: first [31mfault",  # the escape byte is stripped
-        f"config error: {path}: second fault",
+        f"config error: {path}: second fault more",  # one line per problem
     ]

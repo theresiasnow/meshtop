@@ -2,6 +2,7 @@ import re
 from pathlib import Path
 
 import pytest
+from loguru import logger
 
 from meshtop.config import (
     MIN_RETRY_DELAY,
@@ -252,6 +253,8 @@ def test_load_config_rejects_a_retry_delay_below_the_floor(tmp_path):
         pytest.param(b"[source\n", "line 1", id="malformed-toml"),
         pytest.param(b'name = "\xff"\n', "utf-8", id="not-utf8"),
         pytest.param(b"bridge = 1\n", "^bridge: ", id="bridge-not-a-table"),
+        pytest.param(b"a = " + b"[" * 5000 + b"]" * 5000, "nesting", id="nested-too-deep"),
+        pytest.param(b"[bridge.gateway]\naprs_to_mesh = true\n", "^<root>: ", id="whole-file"),
     ],
 )
 def test_load_config_reports_an_unloadable_file_as_config_error(tmp_path, content, expected):
@@ -264,8 +267,7 @@ def test_load_config_reports_an_unloadable_file_as_config_error(tmp_path, conten
 
 
 def test_load_config_reports_an_unreadable_file_as_config_error(tmp_path, monkeypatch):
-    toml = tmp_path / "test.toml"
-    toml.touch()
+    toml = tmp_path / "test.toml"  # never created: stat() reports nothing, as when it is denied
 
     def refuse(*args, **kwargs):
         raise PermissionError(13, "Permission denied")
@@ -274,3 +276,37 @@ def test_load_config_reports_an_unreadable_file_as_config_error(tmp_path, monkey
     with pytest.raises(ConfigError) as caught:
         load_config(toml)
     assert caught.value.problems == ["Permission denied"]
+
+
+def test_load_config_reports_one_problem_per_invalid_field(tmp_path):
+    toml = tmp_path / "test.toml"
+    toml.write_text(
+        "[nmea_server]\nport = 70000\n[source]\nconnect_attempts = 0\nretry_delay = 0.1\n"
+    )
+    with pytest.raises(ConfigError) as caught:
+        load_config(toml)
+    assert sorted(problem.split(":")[0] for problem in caught.value.problems) == [
+        "nmea_server.port",
+        "source.connect_attempts",
+        "source.retry_delay",
+    ]
+
+
+def test_load_config_does_not_repeat_a_password_written_into_the_aprsd_url(tmp_path):
+    toml = tmp_path / "test.toml"
+    toml.write_text('[aprsd]\ninbound = true\nurl = "http://u:FAKESECRET@127.0.0.1:8745"\n')
+    with pytest.raises(ConfigError, match="loopback") as caught:
+        load_config(toml)
+    assert "FAKESECRET" not in str(caught.value)
+
+
+def test_load_config_warns_about_legacy_bridge_flags(tmp_path):
+    toml = tmp_path / "test.toml"
+    toml.write_text("[bridge]\nmesh_to_aprs = true\n")
+    messages: list[str] = []
+    sink = logger.add(messages.append, level="WARNING")
+    try:
+        load_config(toml)
+    finally:
+        logger.remove(sink)
+    assert any("no longer supported" in message for message in messages)

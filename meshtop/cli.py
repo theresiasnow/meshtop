@@ -162,7 +162,9 @@ def main(
         cfg = load_config(config)
     except ConfigError as exc:
         for problem in exc.problems:
-            typer.echo(strip_controls(f"config error: {config}: {problem}"), err=True)
+            # One line per problem: a quoted TOML key can carry a newline into the text.
+            line = strip_controls(f"config error: {config}: {problem}")
+            typer.echo(" ".join(line.replace("\t", " ").splitlines()), err=True)
         raise typer.Exit(2) from None
     file_target = ConnectionTarget.from_config(cfg)  # before CLI overrides: what the file says
 
