@@ -16,7 +16,7 @@ from loguru import logger
 from typer.testing import CliRunner
 
 from meshtop import cli
-from meshtop.config import Config, NmeaServerConfig
+from meshtop.config import Config, ConfigError, NmeaServerConfig
 from meshtop.position import Position
 from meshtop.runtime import (
     _MAX_RECONNECT_CYCLES,
@@ -1123,3 +1123,19 @@ def test_invalid_config_prints_short_errors_not_a_traceback(tmp_path, monkeypatc
     assert len(lines) == 3 and all(line.startswith("config error:") for line in lines)
     for key in ("nmea_server.port", "source.connect_attempts", "source.retry_delay"):
         assert any(key in line for line in lines), key
+
+
+def test_config_error_is_printed_one_line_per_problem_on_stderr(tmp_path, monkeypatch):
+    def fail(path):
+        raise ConfigError(["first \x1b[31mfault", "second fault"])
+
+    monkeypatch.setattr(cli, "load_config", fail)
+    path = tmp_path / "meshtop.toml"
+    result = CliRunner().invoke(cli.app, ["--config", str(path), "--no-tui"])
+    assert result.exit_code == 2
+    assert isinstance(result.exception, SystemExit)  # a clean exit, not an uncaught error
+    assert result.stdout == ""
+    assert result.stderr.splitlines() == [
+        f"config error: {path}: first [31mfault",  # the escape byte is stripped
+        f"config error: {path}: second fault",
+    ]

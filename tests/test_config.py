@@ -1,6 +1,16 @@
+import re
+from pathlib import Path
+
 import pytest
 
-from meshtop.config import MIN_RETRY_DELAY, Config, SourceConfig, expand_psk, load_config
+from meshtop.config import (
+    MIN_RETRY_DELAY,
+    Config,
+    ConfigError,
+    SourceConfig,
+    expand_psk,
+    load_config,
+)
 
 
 def test_default_config():
@@ -227,12 +237,40 @@ def test_retry_delay_default_respects_the_floor():
 
 def test_load_config_rejects_a_retry_delay_below_the_floor(tmp_path):
     """The path users actually hit: an existing meshtop.toml that says `retry_delay = 0`."""
-    from pydantic import ValidationError
-
     toml = tmp_path / "test.toml"
     toml.write_text("[source]\nretry_delay = 0\n")
-    with pytest.raises(ValidationError, match=r"retry_delay must be at least 0\.5"):
+    with pytest.raises(ConfigError, match=r"retry_delay must be at least 0\.5"):
         load_config(toml)
 
     toml.write_text("[source]\nretry_delay = 0.5\n")
     assert load_config(toml).source.retry_delay == 0.5
+
+
+@pytest.mark.parametrize(
+    ("content", "expected"),
+    [
+        pytest.param(b"[source\n", "line 1", id="malformed-toml"),
+        pytest.param(b'name = "\xff"\n', "utf-8", id="not-utf8"),
+        pytest.param(b"bridge = 1\n", "^bridge: ", id="bridge-not-a-table"),
+    ],
+)
+def test_load_config_reports_an_unloadable_file_as_config_error(tmp_path, content, expected):
+    toml = tmp_path / "test.toml"
+    toml.write_bytes(content)
+    with pytest.raises(ConfigError) as caught:
+        load_config(toml)
+    [problem] = caught.value.problems
+    assert re.search(expected, problem), problem
+
+
+def test_load_config_reports_an_unreadable_file_as_config_error(tmp_path, monkeypatch):
+    toml = tmp_path / "test.toml"
+    toml.touch()
+
+    def refuse(*args, **kwargs):
+        raise PermissionError(13, "Permission denied")
+
+    monkeypatch.setattr(Path, "open", refuse)
+    with pytest.raises(ConfigError) as caught:
+        load_config(toml)
+    assert caught.value.problems == ["Permission denied"]
