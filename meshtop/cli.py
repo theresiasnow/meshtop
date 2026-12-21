@@ -5,11 +5,10 @@ from pathlib import Path
 
 import typer
 from loguru import logger
-from pydantic import ValidationError
 from rich.console import Console
 from rich.markup import escape
 
-from meshtop.config import Config, ConnectionTarget, load_config, save_config
+from meshtop.config import Config, ConfigError, ConnectionTarget, load_config, save_config
 from meshtop.runtime import ConnectionState, Listener, Runtime
 from meshtop.textutil import strip_controls
 
@@ -161,10 +160,11 @@ def main(
 
     try:
         cfg = load_config(config)
-    except ValidationError as exc:
-        for err in exc.errors():
-            loc = ".".join(str(part) for part in err["loc"]) or "<root>"
-            typer.echo(strip_controls(f"config error: {config}: {loc}: {err['msg']}"), err=True)
+    except ConfigError as exc:
+        for problem in exc.problems:
+            # One line per problem: a quoted TOML key can carry a newline into the text.
+            line = strip_controls(f"config error: {config}: {problem}")
+            typer.echo(" ".join(line.replace("\t", " ").splitlines()), err=True)
         raise typer.Exit(2) from None
     file_target = ConnectionTarget.from_config(cfg)  # before CLI overrides: what the file says
 

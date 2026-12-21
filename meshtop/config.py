@@ -5,7 +5,14 @@ from pathlib import Path
 from typing import Literal
 from urllib.parse import urlsplit
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    ValidationError,
+    field_validator,
+    model_validator,
+)
 
 from meshtop.netutil import is_loopback_ip
 
@@ -222,8 +229,9 @@ class AprsdConfig(BaseModel):
         if not (self.enabled or self.inbound):
             return self
         if not is_loopback_http_url(self.url):
+            # The value is not repeated: it may carry a password.
             raise ValueError(
-                f"[aprsd] url {self.url!r} must be a plain http:// loopback IP URL "
+                "[aprsd] url must be a plain http:// loopback IP URL "
                 "(http://127.0.0.1:PORT or http://[::1]:PORT)"
             )
         if self.enabled and self.route is None:
@@ -512,13 +520,31 @@ class ConnectionTarget(BaseModel):
         cfg.source.lora.device_host = self.device_host
 
 
+class ConfigError(Exception):
+    """A config file that cannot be loaded. ``problems`` holds one short line per fault."""
+
+    def __init__(self, problems: list[str]) -> None:
+        super().__init__("; ".join(problems))
+        self.problems = problems
+
+
 def load_config(path: Path) -> Config:
-    if not path.exists():
+    # No exists() check first: it also says False when the file cannot be stat'ed, which would
+    # silently replace the operator's settings with the defaults.
+    try:
+        with path.open("rb") as f:
+            data = tomllib.load(f)
+    except FileNotFoundError:
         return Config()
-    with path.open("rb") as f:
-        data = tomllib.load(f)
+    except RecursionError as exc:
+        raise ConfigError(["TOML nesting too deep"]) from exc
+    except OSError as exc:
+        raise ConfigError([exc.strerror or str(exc)]) from exc
+    except ValueError as exc:  # TOMLDecodeError, or UnicodeDecodeError for a non-UTF-8 file
+        raise ConfigError([str(exc)]) from exc
+    bridge = data.get("bridge")
     legacy = {"mesh_to_aprs", "mesh_to_js8call", "aprs_to_mesh", "js8call_to_mesh"}
-    if legacy & set(data.get("bridge", {})):
+    if isinstance(bridge, dict) and legacy & set(bridge):
         from loguru import logger
 
         logger.warning(
@@ -526,7 +552,14 @@ def load_config(path: Path) -> Config:
             "define explicit [[bridge.routes]] entries to enable forwarding"
         )
     _warn_changed_defaults(data)
-    return Config.model_validate(data)
+    try:
+        return Config.model_validate(data)
+    except ValidationError as exc:
+        problems = [
+            f"{'.'.join(str(part) for part in err['loc']) or '<root>'}: {err['msg']}"
+            for err in exc.errors()
+        ]
+        raise ConfigError(problems) from exc
 
 
 def _warn_changed_defaults(data: dict) -> None:
