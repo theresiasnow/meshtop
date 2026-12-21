@@ -45,6 +45,7 @@ tests/
 - Sources produce `Position` objects via callback; sinks consume them
 - All sinks run as background threads; `Runtime` owns the source lifecycle (connect on a worker thread, bounded retries) and the main thread runs the view (Textual, or a wait loop with `--no-tui`)
 - `position.py` is the shared data contract — no sink/source imports the other
+- Read the shared [testing strategy](https://github.com/theresiasnow/radio-ops/blob/main/TESTING.md) before writing or reviewing tests
 - A `PreToolUse` hook (`.claude/hooks/block-main-commit.py`) refuses `git commit` on `main`/`master` from Claude, hotfixes included: branch first (`feat/*`, `fix/*`, `chore/*`), or commit by hand outside Claude. It judges the repo the command targets, not the session directory
 
 ## Running
