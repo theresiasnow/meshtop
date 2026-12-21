@@ -1,3 +1,9 @@
+## v0.17.1 (2026-12-21)
+
+### Fix
+
+- **config**: print short errors for any config file that cannot be loaded (#75)
+
 ## v0.17.0 (2026-12-21)
 
 ### Feat
